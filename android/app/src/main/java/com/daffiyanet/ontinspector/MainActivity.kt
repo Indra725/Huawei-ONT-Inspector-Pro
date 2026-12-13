@@ -115,7 +115,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
-private const val APP_VERSION = "1.7.3"
+private const val APP_VERSION = "1.7.4"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
@@ -372,6 +372,10 @@ fun InspectorApp() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
               SelectionContainer {
+               // Column wajib: tanpa ini semua panel halaman bertumpuk
+               // saling menutupi (SelectionContainer bukan ColumnScope),
+               // sehingga panel Terminal menutupi panel Connection.
+               Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 when (page) {
                     0 -> DashboardPage(host, { host = it }, routerType, { routerType = it }, connected, deviceSummary, log) { navigateTo(it) }
                     1 -> TelnetPage(host, { host = it }, routerType, { routerType = it }, session,
@@ -387,6 +391,7 @@ fun InspectorApp() {
                     9 -> SettingsPage(host, { host = it }, accounts, currentUser ?: "", currentSessionId) { currentUser = null; currentSessionId = null; navHistory.clear(); page = 0 }
                     else -> AboutPage()
                 }
+               }
               }
             }
         }
@@ -790,7 +795,7 @@ fun TelnetPage(
         )
     }
     PageTitle("Telnet Manager", "Manual authorized login. Credentials are never stored or logged.")
-    PanelCard("Connection") {
+    PanelCard("Login Telnet") {
         // Keempat kolom ditumpuk vertikal lebar penuh: susunan Port+Username
         // dalam satu Row membuat keduanya hilang/terpotong di layar kecil.
         Field(host, onHost, "IP / host ONT")
