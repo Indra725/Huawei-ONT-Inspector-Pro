@@ -246,12 +246,27 @@ object ConfigReader {
     }
 
     private val credAttr = Regex(
-        "(user_?name|password|passwd|presharedkey|psk|secret|ssid|wpa.*key|key|auth.*pass)",
+        "(user_?name|user_?id|password|passwd|presharedkey|psk|secret|ssid|wpa.*key|key|auth.*pass)",
         RegexOption.IGNORE_CASE)
     private val passAttr = Regex(
         "(password|passwd|presharedkey|psk|secret|key)", RegexOption.IGNORE_CASE)
+    private val userAttr = Regex("(user_?name|user_?id)", RegexOption.IGNORE_CASE)
 
-    private fun decryptValue(value: String, context: String): Pair<String, String>? {
+    // Huawei $2, or FiberHome hex AES-ECB (multiple of 32 hex chars).
+    private fun looksEncrypted(value: String): Boolean {
+        val text = value.trim()
+        return text.startsWith("$2") || (text.length >= 32 &&
+            text.length % 32 == 0 &&
+            text.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+    }
+
+    // FiberHome stores usernames (PPPoE Username, SshUserName,
+    // TelnetUserName, ...) with the same hex AES-ECB scheme as
+    // passwords, so username/userid fields are decrypted too.
+    private fun decryptValue(
+        value: String, context: String, key: String = ""
+    ): Pair<String, String>? {
+        val noun = if (userAttr.containsMatchIn(key)) "username" else "sandi"
         huaweiDollar2Decrypt(value)?.let { plain ->
             return if (plain.matches(Regex("[0-9a-f]{64}")) &&
                 Regex("userinfo|webuser|cliuser|salt|passmode",
@@ -259,11 +274,11 @@ object ConfigReader {
                 plain to ("hash akun web (SHA256 dari hex MD5 sandi) " +
                     "hasil dekripsi $2, bukan sandi polos")
             } else {
-                plain to "sandi polos hasil dekripsi Huawei $2"
+                plain to "$noun polos hasil dekripsi Huawei $2"
             }
         }
         fiberHomeAesDecrypt(value)?.let { plain ->
-            return plain to "sandi polos hasil dekripsi FiberHome AES-ECB"
+            return plain to "$noun polos hasil dekripsi FiberHome AES-ECB"
         }
         return null
     }
@@ -276,11 +291,17 @@ object ConfigReader {
         }
         fun credLine(prefix: String, key: String, value: String, context: String): String {
             var line = "$prefix$key = $value"
-            if (passAttr.containsMatchIn(key) && value.isNotEmpty()) {
-                val decrypted = decryptValue(value, context)
+            // Password/key fields are always annotated; username/userid
+            // fields only when the stored value looks encrypted, so
+            // plain usernames keep their existing display.
+            if (value.isNotEmpty() && (passAttr.containsMatchIn(key) ||
+                    (userAttr.containsMatchIn(key) && looksEncrypted(value)))) {
+                val decrypted = decryptValue(value, context, key)
                 line += when {
                     decrypted != null -> "  ->  ${decrypted.second}: ${decrypted.first}"
                     value.startsWith("$2") -> "  ->  (format $2 tidak berhasil didekripsi)"
+                    looksEncrypted(value) ->
+                        "  ->  (format hex AES-ECB tidak berhasil didekripsi)"
                     else -> "  ->  (tersimpan polos seperti di file)"
                 }
             }

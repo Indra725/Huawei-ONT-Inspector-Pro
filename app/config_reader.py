@@ -244,7 +244,7 @@ def huawei_dollar2_decrypt(value: str) -> str | None:
 
 
 def fiberhome_aes_decrypt(value: str) -> str | None:
-    """Decrypt a FiberHome hex AES-ECB value (PPPoE / WiFi key)."""
+    """Decrypt a FiberHome hex AES-ECB value (username / PPPoE / WiFi key)."""
     text = value.strip()
     if len(text) < 32 or len(text) % 32 or not re.fullmatch(r"[0-9a-fA-F]+", text):
         return None
@@ -259,24 +259,59 @@ def fiberhome_aes_decrypt(value: str) -> str | None:
 
 
 _CRED_ATTR = re.compile(
-    r"(user_?name|password|passwd|presharedkey|psk|secret|ssid|"
+    r"(user_?name|user_?id|password|passwd|presharedkey|psk|secret|ssid|"
     r"wpa.*key|key|auth.*pass)", re.IGNORECASE)
 _PASS_ATTR = re.compile(r"(password|passwd|presharedkey|psk|secret|key)", re.IGNORECASE)
+_USER_ATTR = re.compile(r"(user_?name|user_?id)", re.IGNORECASE)
 
 
-def _decrypt_value(value: str, context: str) -> tuple[str, str] | None:
-    """Return (plain, label) for a stored credential value, if decryptable."""
+def _looks_encrypted(value: str) -> bool:
+    """True for Huawei $2 or FiberHome hex AES-ECB (multiple of 32 hex)."""
+    text = value.strip()
+    return text.startswith("$2") or (
+        len(text) >= 32 and len(text) % 32 == 0
+        and re.fullmatch(r"[0-9a-fA-F]+", text) is not None)
+
+
+def _decrypt_value(value: str, context: str,
+                   key: str = "") -> tuple[str, str] | None:
+    """Return (plain, label) for a stored credential value, if decryptable.
+
+    FiberHome stores usernames (PPPoE Username, SshUserName,
+    TelnetUserName, ...) with the same hex AES-ECB scheme as passwords,
+    so username/userid fields are decrypted too, not only password/key.
+    """
+    noun = "username" if _USER_ATTR.search(key) else "sandi"
     plain = huawei_dollar2_decrypt(value)
     if plain is not None:
         if re.fullmatch(r"[0-9a-f]{64}", plain) and re.search(
                 r"userinfo|webuser|cliuser|salt|passmode", context, re.IGNORECASE):
             return plain, ("hash akun web (SHA256 dari hex MD5 sandi) "
                            "hasil dekripsi $2, bukan sandi polos")
-        return plain, "sandi polos hasil dekripsi Huawei $2"
+        return plain, f"{noun} polos hasil dekripsi Huawei $2"
     plain = fiberhome_aes_decrypt(value)
     if plain is not None:
-        return plain, "sandi polos hasil dekripsi FiberHome AES-ECB"
+        return plain, f"{noun} polos hasil dekripsi FiberHome AES-ECB"
     return None
+
+
+def _credential_line(prefix: str, key: str, value: str, context: str) -> str:
+    line = f"{prefix}{key} = {value}"
+    # Password/key fields are always annotated; username/userid fields
+    # only when the stored value looks encrypted, so plain usernames
+    # keep their existing display.
+    if value and (_PASS_ATTR.search(key)
+                  or (_USER_ATTR.search(key) and _looks_encrypted(value))):
+        decrypted = _decrypt_value(value, context, key)
+        if decrypted:
+            line += f"  ->  {decrypted[1]}: {decrypted[0]}"
+        elif value.startswith("$2"):
+            line += "  ->  (format $2 tidak berhasil didekripsi)"
+        elif _looks_encrypted(value):
+            line += "  ->  (format hex AES-ECB tidak berhasil didekripsi)"
+        else:
+            line += "  ->  (tersimpan polos seperti di file)"
+    return line
 
 
 def credential_summary(text: str) -> str:
@@ -301,16 +336,7 @@ def credential_summary(text: str) -> str:
             continue
         context = tag + " " + " ".join(k for k, _v in attrs)
         for key, value in interesting:
-            line = f"[{tag}] {key} = {value}"
-            if _PASS_ATTR.search(key) and value:
-                decrypted = _decrypt_value(value, context)
-                if decrypted:
-                    line += f"  ->  {decrypted[1]}: {decrypted[0]}"
-                elif value.startswith("$2"):
-                    line += "  ->  (format $2 tidak berhasil didekripsi)"
-                else:
-                    line += "  ->  (tersimpan polos seperti di file)"
-            add(line)
+            add(_credential_line(f"[{tag}] ", key, value, context))
 
     # UCI-style options (FiberHome usrconfig) and key=value lines (ZTE).
     section = ""
@@ -328,16 +354,7 @@ def credential_summary(text: str) -> str:
         if not _CRED_ATTR.search(key):
             continue
         where = f"[{section}] " if section and option else ""
-        line = f"{where}{key} = {value}"
-        if _PASS_ATTR.search(key) and value:
-            decrypted = _decrypt_value(value, section + " " + key)
-            if decrypted:
-                line += f"  ->  {decrypted[1]}: {decrypted[0]}"
-            elif value.startswith("$2"):
-                line += "  ->  (format $2 tidak berhasil didekripsi)"
-            else:
-                line += "  ->  (tersimpan polos seperti di file)"
-        add(line)
+        add(_credential_line(where, key, value, section + " " + key))
 
     if not lines:
         return ""

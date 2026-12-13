@@ -226,6 +226,48 @@ def test_fiberhome_pppoe_aes_ecb_decrypted_plain():
     assert "sandi polos hasil dekripsi FiberHome AES-ECB: sandi-fiber-789" in doc.text
 
 
+def _fiberhome_hex(plain: str) -> str:
+    from app.config_reader import aes_ecb_crypt
+    raw = plain.encode()
+    raw += b"\x00" * ((16 - len(raw) % 16) % 16)
+    return aes_ecb_crypt(raw, b"ABCDEFGHIJKLMNOP", decrypt=False).hex()
+
+
+def test_fiberhome_username_hex_aes_ecb_decrypted_plain():
+    # FiberHome encrypts usernames with the same hex AES-ECB scheme as
+    # passwords: PPPoE Username (64 hex), SshUserName/TelnetUserName
+    # and UserId (32 hex) must show original -> decrypted side by side.
+    pppoe_user = _fiberhome_hex("pelanggan02@daffiya")
+    assert len(pppoe_user) == 64
+    ssh_user = _fiberhome_hex("sshuser01")
+    telnet_user = _fiberhome_hex("telnetuser01")
+    user_id = _fiberhome_hex("userid01")
+    assert len(ssh_user) == len(telnet_user) == len(user_id) == 32
+    uci = (
+        "config interface 'wan'\n"
+        f"\toption Username '{pppoe_user}'\n"
+        f"\toption Password '{_fiberhome_hex('sandi-fiber-789')}'\n"
+        "config interface 'service'\n"
+        f"\toption SshUserName '{ssh_user}'\n"
+        f"\toption TelnetUserName '{telnet_user}'\n"
+        f"\toption UserId '{user_id}'\n"
+        "\toption Username 'pelangganpolos'\n"
+    ).encode()
+    doc = read_config(uci, name="usrconfig_conf", brand="fiberhome")
+    assert f"Username = {pppoe_user}  ->  " \
+        "username polos hasil dekripsi FiberHome AES-ECB: " \
+        "pelanggan02@daffiya" in doc.text
+    assert f"SshUserName = {ssh_user}  ->  " \
+        "username polos hasil dekripsi FiberHome AES-ECB: sshuser01" in doc.text
+    assert f"TelnetUserName = {telnet_user}  ->  " \
+        "username polos hasil dekripsi FiberHome AES-ECB: " \
+        "telnetuser01" in doc.text
+    assert f"UserId = {user_id}  ->  " \
+        "username polos hasil dekripsi FiberHome AES-ECB: userid01" in doc.text
+    # Plain usernames keep their existing display, without annotation.
+    assert "Username = pelangganpolos\n" in doc.text
+
+
 def _xml_escape(value: str) -> str:
     return (value.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;")

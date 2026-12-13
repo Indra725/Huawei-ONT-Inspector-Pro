@@ -165,6 +165,33 @@ class CoreTest {
     }
 
     @Test
+    fun credentialDecryptFiberHomeUsernameHexAes() {
+        // FiberHome encrypts usernames with the same hex AES-ECB scheme
+        // as passwords: PPPoE Username (64 hex), SshUserName /
+        // TelnetUserName / UserId (32 hex) show original -> decrypted.
+        val uci = "config interface 'wan'\n" +
+            "\toption Username " +
+            "'7b80d66feeb46e6182aa9b3cbb494e9a737e920481f61232c6c8ae223e21de1b'\n" +
+            "config interface 'service'\n" +
+            "\toption SshUserName '029b4cc6af53388c13b7b963b7f52e2c'\n" +
+            "\toption TelnetUserName '611bcc2656a591d109d9db68dcf3eeef'\n" +
+            "\toption UserId '42b26fabe6aaffeb539d821f7ffcae50'\n" +
+            "\toption Username 'pelangganpolos'\n"
+        val doc = ConfigReader.read(uci.toByteArray(), "fiberhome")
+        assertTrue(
+            "username polos hasil dekripsi FiberHome AES-ECB: " +
+                "pelanggan02@daffiya" in doc.text)
+        assertTrue(
+            "username polos hasil dekripsi FiberHome AES-ECB: sshuser01" in doc.text)
+        assertTrue(
+            "username polos hasil dekripsi FiberHome AES-ECB: telnetuser01" in doc.text)
+        assertTrue(
+            "username polos hasil dekripsi FiberHome AES-ECB: userid01" in doc.text)
+        // Plain usernames keep their existing display, without annotation.
+        assertTrue("Username = pelangganpolos\n" in doc.text)
+    }
+
+    @Test
     fun credentialDecryptHuaweiDollar2XmlEntitiesAndLongValue() {
         // Body contains < & " stored escaped as XML entities.
         val escaped = "\$2*Hl%Laun6-;\\`#LzI&lt;`&amp;.,OV&quot;\\a8M#-:" +
