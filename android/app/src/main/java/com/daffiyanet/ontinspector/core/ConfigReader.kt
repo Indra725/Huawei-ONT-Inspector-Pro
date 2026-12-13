@@ -44,10 +44,10 @@ object ConfigReader {
         }
         for (attempt in attempts) {
             val doc = attempt(data)
-            if (doc != null) return doc
+            if (doc != null) return withCredentialSummary(doc)
         }
         unwrap(data)?.let { (label, text) ->
-            return Document(brandLabel(brand), label, text)
+            return withCredentialSummary(Document(brandLabel(brand), label, text))
         }
         return Document(
             brandLabel(brand),
@@ -147,6 +147,167 @@ object ConfigReader {
             return (if (looksLikeXml(text)) "XML" else "teks") to text
         }
         return null
+    }
+
+
+    // ------------------------------------------------- credential decrypt
+    // Original value and decrypted plain value are shown side by side.
+
+    private val huaweiDollar2Key = byteArrayOf(
+        0x6f, 0xc6.toByte(), 0xe3.toByte(), 0x43, 0x6a, 0x53, 0xb6.toByte(), 0x31,
+        0x0d, 0xc0.toByte(), 0x9a.toByte(), 0x47, 0x54, 0x94.toByte(), 0xac.toByte(), 0x77,
+        0x4e, 0x7a, 0xfb.toByte(), 0x21, 0xb9.toByte(), 0xe5.toByte(), 0x8f.toByte(), 0xc8.toByte(),
+        0xe5.toByte(), 0x8b.toByte(), 0x56, 0x60, 0xe4.toByte(), 0x8e.toByte(), 0x24, 0x98.toByte()
+    )
+    private val fiberHomeAesKey = "ABCDEFGHIJKLMNOP".toByteArray(Charsets.US_ASCII)
+
+    private fun b93Decode(body: String): ByteArray? {
+        val out = ByteArrayOutputStream()
+        var i = 0
+        while (i < body.length) {
+            var value = 0L
+            val group = body.substring(i, minOf(i + 5, body.length))
+            for ((j, ch) in group.withIndex()) {
+                val digit = if (ch == '~') 0x1E else ch.code - 0x21
+                if (digit !in 0 until 93) return null
+                var power = 1L
+                repeat(j) { power *= 93 }
+                value += digit * power
+            }
+            for (shift in 0..3) out.write(((value shr (shift * 8)) and 0xFF).toInt())
+            i += 5
+        }
+        return out.toByteArray()
+    }
+
+    fun huaweiDollar2Decrypt(value: String): String? {
+        val text = value.trim()
+        if (!text.startsWith("$2")) return null
+        val body = if (text.endsWith("$") && text.length > 3)
+            text.substring(2, text.length - 1) else text.substring(2)
+        if (body.isEmpty() || body.length % 5 != 0) return null
+        val raw = b93Decode(body) ?: return null
+        if (raw.size < 32 || (raw.size - 16) % 16 != 0) return null
+        return try {
+            val iv = raw.copyOfRange(raw.size - 16, raw.size)
+            val ciphertext = raw.copyOfRange(0, raw.size - 16)
+            val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE,
+                SecretKeySpec(huaweiDollar2Key, "AES"), IvParameterSpec(iv))
+            val decoded = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+                .trimEnd('\u0000')
+            if (decoded.isEmpty() || decoded.any { it.code < 0x20 }) null else decoded
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun fiberHomeAesDecrypt(value: String): String? {
+        val text = value.trim()
+        if (text.length < 32 || text.length % 32 != 0) return null
+        if (!text.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+        return try {
+            val bytes = ByteArray(text.length / 2) {
+                text.substring(it * 2, it * 2 + 2).toInt(16).toByte()
+            }
+            val cipher = Cipher.getInstance("AES/ECB/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(fiberHomeAesKey, "AES"))
+            val decoded = String(cipher.doFinal(bytes), Charsets.UTF_8)
+                .trimEnd('\u0000')
+            if (decoded.isEmpty() || decoded.any { it.code < 0x20 }) null else decoded
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private val credAttr = Regex(
+        "(user_?name|password|passwd|presharedkey|psk|secret|ssid|wpa.*key|key|auth.*pass)",
+        RegexOption.IGNORE_CASE)
+    private val passAttr = Regex(
+        "(password|passwd|presharedkey|psk|secret|key)", RegexOption.IGNORE_CASE)
+
+    private fun decryptValue(value: String, context: String): Pair<String, String>? {
+        huaweiDollar2Decrypt(value)?.let { plain ->
+            return if (plain.matches(Regex("[0-9a-f]{64}")) &&
+                Regex("userinfo|webuser|cliuser|salt|passmode",
+                    RegexOption.IGNORE_CASE).containsMatchIn(context)) {
+                plain to ("hash akun web (SHA256 dari hex MD5 sandi) " +
+                    "hasil dekripsi $2, bukan sandi polos")
+            } else {
+                plain to "sandi polos hasil dekripsi Huawei $2"
+            }
+        }
+        fiberHomeAesDecrypt(value)?.let { plain ->
+            return plain to "sandi polos hasil dekripsi FiberHome AES-ECB"
+        }
+        return null
+    }
+
+    fun credentialSummary(text: String): String {
+        val lines = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        fun add(line: String) {
+            if (seen.add(line)) lines += line
+        }
+        fun credLine(prefix: String, key: String, value: String, context: String): String {
+            var line = "$prefix$key = $value"
+            if (passAttr.containsMatchIn(key) && value.isNotEmpty()) {
+                val decrypted = decryptValue(value, context)
+                line += when {
+                    decrypted != null -> "  ->  ${decrypted.second}: ${decrypted.first}"
+                    value.startsWith("$2") -> "  ->  (format $2 tidak berhasil didekripsi)"
+                    else -> "  ->  (tersimpan polos seperti di file)"
+                }
+            }
+            return line
+        }
+        // XML-style tags with attributes (Huawei / ZTE / Nokia).
+        for (tagMatch in Regex("<([A-Za-z0-9_:\\.-]+)([^<>]*)>").findAll(text)) {
+            val tag = tagMatch.groupValues[1]
+            val attrText = tagMatch.groupValues[2]
+            val attrs = Regex("([A-Za-z0-9_:\\.-]+)\\s*=\\s*\"([^\"]*)\"")
+                .findAll(attrText).map { it.groupValues[1] to it.groupValues[2] }.toList() +
+                Regex("([A-Za-z0-9_:\\.-]+)\\s*=\\s*'([^']*)'")
+                    .findAll(attrText).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            val interesting = attrs.filter { credAttr.containsMatchIn(it.first) }
+            if (interesting.isEmpty()) continue
+            val context = tag + " " + attrs.joinToString(" ") { it.first }
+            for ((key, value) in interesting) {
+                add(credLine("[$tag] ", key, value, context))
+            }
+        }
+        // UCI options (FiberHome) and key=value lines (ZTE).
+        var section = ""
+        for (rawLine in text.lines()) {
+            val stripped = rawLine.trim()
+            val header = Regex("config\\s+(\\S+)(?:\\s+'([^']*)')?").matchEntire(stripped)
+            if (header != null) {
+                section = header.groupValues.drop(1).filter { it.isNotEmpty() }
+                    .joinToString(" ")
+                continue
+            }
+            val option = Regex("option\\s+(\\S+)\\s+'([^']*)'").matchEntire(stripped)
+            val pair = option ?: Regex("([A-Za-z0-9_\\.-]+)\\s*=\\s*'?([^'\\s]+)'?")
+                .matchEntire(stripped) ?: continue
+            val key = pair.groupValues[1]
+            val value = pair.groupValues[2]
+            if (!credAttr.containsMatchIn(key)) continue
+            val where = if (section.isNotEmpty() && option != null) "[$section] " else ""
+            add(credLine(where, key, value, "$section $key"))
+        }
+        if (lines.isEmpty()) return ""
+        return "=== Kredensial terbaca (nilai asli di file -> hasil dekripsi) ===\n" +
+            lines.joinToString("\n") +
+            "\n=== Isi file lengkap apa adanya ===\n"
+    }
+
+    private fun withCredentialSummary(doc: Document): Document {
+        if (doc.brand == "Windows PE") return doc
+        val summary = credentialSummary(doc.text)
+        return if (summary.isNotEmpty() &&
+            !doc.text.startsWith("=== Kredensial terbaca")) {
+            doc.copy(text = summary + doc.text)
+        } else doc
     }
 
     // --------------------------------------------------------------- brands

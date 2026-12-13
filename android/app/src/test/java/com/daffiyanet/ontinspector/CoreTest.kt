@@ -134,6 +134,26 @@ class CoreTest {
     }
 
     @Test
+    fun credentialDecryptHuaweiDollar2AndFiberHomeAes() {
+        val xml = "<InternetGatewayDevice><WANPPPConnection " +
+            "Username=\"pelanggan01\" " +
+            "Password=\"$2gvK2AHw3z-F=y]VMSfSM[oh:%,HR1&Z};('+V%|'$\"/>" +
+            "</InternetGatewayDevice>"
+        val doc = ConfigReader.read(xml.toByteArray(), "huawei")
+        assertTrue("pelanggan01" in doc.text)
+        assertTrue("sandi polos hasil dekripsi Huawei $2: sandi-pppoe-123" in doc.text)
+
+        val uci = "config interface 'wan'\n" +
+            "\toption username 'pelanggan02'\n" +
+            "\toption password " +
+            "'6e6c9d2eb07c872db713fc77fb96c0678575d1e8939179dda8651eee28f89d7d'\n"
+        val fh = ConfigReader.read(uci.toByteArray(), "fiberhome")
+        assertTrue("pelanggan02" in fh.text)
+        assertTrue(
+            "sandi polos hasil dekripsi FiberHome AES-ECB: sandi-fiber-789" in fh.text)
+    }
+
+    @Test
     fun telnetCodecStripsIacAndRefuses() {
         val data = byteArrayOf(255.toByte(), 251.toByte(), 1, 'L'.code.toByte(),
             'o'.code.toByte(), 'g'.code.toByte(), 'i'.code.toByte(), 'n'.code.toByte(),

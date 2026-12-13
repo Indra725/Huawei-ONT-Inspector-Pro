@@ -270,6 +270,7 @@ fun InspectorApp() {
                     .padding(16.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+              SelectionContainer {
                 when (page) {
                     0 -> DashboardPage(host, { host = it }, routerType, { routerType = it }, connected, deviceSummary, log) { page = it }
                     1 -> TelnetPage(host, { host = it }, routerType, { routerType = it }, session,
@@ -284,6 +285,7 @@ fun InspectorApp() {
                     8 -> SettingsPage(host, { host = it })
                     else -> AboutPage()
                 }
+              }
             }
         }
     }
@@ -413,21 +415,31 @@ fun Field(
     modifier: Modifier = Modifier.fillMaxWidth(),
     password: Boolean = false, number: Boolean = false, singleLine: Boolean = true
 ) {
-    OutlinedTextField(
-        value, onChange, label = { Text(label) }, modifier = modifier,
-        singleLine = singleLine, shape = RoundedCornerShape(12.dp),
-        visualTransformation = if (password) PasswordVisualTransformation()
-        else androidx.compose.ui.text.input.VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (number) KeyboardType.Number else KeyboardType.Text
-        ),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Accent, unfocusedBorderColor = Border,
-            focusedLabelColor = Cyan, unfocusedLabelColor = InkDim,
-            focusedTextColor = Ink, unfocusedTextColor = Ink,
-            focusedContainerColor = PanelAlt, unfocusedContainerColor = PanelAlt
+    val clipboard = LocalClipboardManager.current
+    Column(modifier) {
+        OutlinedTextField(
+            value, onChange, label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = singleLine, shape = RoundedCornerShape(12.dp),
+            visualTransformation = if (password) PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (number) KeyboardType.Number else KeyboardType.Text
+            ),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Accent, unfocusedBorderColor = Border,
+                focusedLabelColor = Cyan, unfocusedLabelColor = InkDim,
+                focusedTextColor = Ink, unfocusedTextColor = Ink,
+                focusedContainerColor = PanelAlt, unfocusedContainerColor = PanelAlt
+            )
         )
-    )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("SALIN") { clipboard.setText(AnnotatedString(value)) }
+            GhostButton("TEMPEL") {
+                clipboard.getText()?.text?.let { onChange(it) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -455,7 +467,7 @@ private fun lastOutputBlock(text: String): String {
 }
 
 @Composable
-fun OutputCard(text: String, showCopyButtons: Boolean = false) {
+fun OutputCard(text: String, showCopyButtons: Boolean = true) {
     if (text.isEmpty()) return
     val clipboard = LocalClipboardManager.current
     var copied by remember(text) { mutableStateOf("") }

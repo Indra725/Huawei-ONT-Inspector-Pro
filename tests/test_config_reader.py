@@ -157,3 +157,69 @@ def test_pe_analysis():
     # also routed through read_config
     routed = read_config(_synthetic_pe(), name="tool.exe")
     assert routed.brand == "Windows PE"
+
+
+def _b93_encode(data: bytes) -> str:
+    out = []
+    for i in range(0, len(data), 4):
+        value = int.from_bytes(data[i:i + 4].ljust(4, b"\x00"), "little")
+        for _ in range(5):
+            digit = value % 93
+            value //= 93
+            out.append("~" if digit == 0x1E else chr(digit + 0x21))
+    return "".join(out)
+
+
+def _dollar2(plain: str) -> str:
+    from app.config_reader import _HUAWEI_DOLLAR2_KEY
+    raw = plain.encode()
+    raw += b"\x00" * ((16 - len(raw) % 16) % 16)
+    iv = bytes(range(16, 32))
+    ciphertext = aes_cbc_crypt(raw, _HUAWEI_DOLLAR2_KEY, iv, decrypt=False)
+    return "$2" + _b93_encode(ciphertext + iv) + "$"
+
+
+def test_huawei_pppoe_and_wifi_dollar2_decrypted_plain():
+    xml = (
+        '<InternetGatewayDevice>'
+        '<WANPPPConnection Name="1_INTERNET_R_VID_0" Username="pelanggan01" '
+        f'Password="{_dollar2("sandi-pppoe-123")}"/>'
+        f'<WLAN SSID="rumah" PreSharedKey="{_dollar2("sandi-wifi-456")}"/>'
+        '</InternetGatewayDevice>'
+    ).encode()
+    doc = read_config(xml, name="hw_ctree.xml", brand="huawei")
+    assert "pelanggan01" in doc.text
+    assert "sandi polos hasil dekripsi Huawei $2: sandi-pppoe-123" in doc.text
+    assert "sandi polos hasil dekripsi Huawei $2: sandi-wifi-456" in doc.text
+    assert "$2" in doc.text  # original value still shown beside the plain one
+
+
+def test_huawei_web_account_hash_labelled_not_plain():
+    digest = hashlib.sha256(
+        hashlib.md5(b"contoh-sandi-web").hexdigest().encode()).hexdigest()
+    xml = (
+        '<InternetGatewayDevice><X_HW_WebUserInfoInstance '
+        f'UserName="telecomadmin" Password="{_dollar2(digest)}" '
+        'Salt="abc" PassMode="2"/></InternetGatewayDevice>'
+    ).encode()
+    doc = read_config(xml, name="hw_ctree.xml", brand="huawei")
+    assert digest in doc.text
+    assert "hash akun web" in doc.text
+    assert "bukan sandi polos" in doc.text
+
+
+def test_fiberhome_pppoe_aes_ecb_decrypted_plain():
+    from app.config_reader import aes_ecb_crypt
+    plain = b"sandi-fiber-789"
+    padded = plain + b"\x00" * (32 - len(plain))
+    hex_value = aes_ecb_crypt(
+        padded, b"ABCDEFGHIJKLMNOP", decrypt=False).hex()
+    uci = (
+        "config interface 'wan'\n"
+        "\toption username 'pelanggan02'\n"
+        f"\toption password '{hex_value}'\n"
+    ).encode()
+    doc = read_config(uci, name="usrconfig_conf", brand="fiberhome")
+    assert "pelanggan02" in doc.text
+    assert hex_value in doc.text
+    assert "sandi polos hasil dekripsi FiberHome AES-ECB: sandi-fiber-789" in doc.text

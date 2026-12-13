@@ -184,6 +184,171 @@ def aes_cbc_crypt(data: bytes, key: bytes, iv: bytes, *, decrypt: bool) -> bytes
     return bytes(out)
 
 
+def aes_ecb_crypt(data: bytes, key: bytes, *, decrypt: bool) -> bytes:
+    if len(data) % 16:
+        raise ValueError("AES-ECB data must be a multiple of 16 bytes")
+    round_keys = _expand_key(key)
+    return b"".join(
+        _aes_block(data[i:i + 16], round_keys, decrypt)
+        for i in range(0, len(data), 16))
+
+
+# ------------------------------------------------------- credential decrypt
+# Values are shown exactly as stored AND, where a known scheme applies,
+# decrypted to plain text beside the original. Nothing is censored.
+
+_HUAWEI_DOLLAR2_KEY = bytes.fromhex(
+    "6fc6e3436a53b6310dc09a475494ac774e7afb21b9e58fc8e58b5660e48e2498")
+_FIBERHOME_AES_KEY = b"ABCDEFGHIJKLMNOP"
+
+
+def _b93_decode(body: str) -> bytes:
+    out = bytearray()
+    for i in range(0, len(body), 5):
+        value = 0
+        for j, ch in enumerate(body[i:i + 5]):
+            digit = 0x1E if ch == "~" else ord(ch) - 0x21
+            if not 0 <= digit < 93:
+                raise ValueError("base-93 digit out of range")
+            value += digit * (93 ** j)
+        out += value.to_bytes(4, "little")
+    return bytes(out)
+
+
+def huawei_dollar2_decrypt(value: str) -> str | None:
+    """Decrypt a Huawei $2 (PassMode 2) value; None if it does not fit."""
+    text = value.strip()
+    if not text.startswith("$2"):
+        return None
+    body = text[2:-1] if text.endswith("$") and len(text) > 3 else text[2:]
+    if not body or len(body) % 5:
+        return None
+    try:
+        raw = _b93_decode(body)
+        if len(raw) < 32 or (len(raw) - 16) % 16:
+            return None
+        iv, ciphertext = raw[-16:], raw[:-16]
+        plain = aes_cbc_crypt(ciphertext, _HUAWEI_DOLLAR2_KEY, iv, decrypt=True)
+        decoded = plain.rstrip(b"\x00").decode("utf-8")
+    except (ValueError, UnicodeDecodeError, OverflowError):
+        return None
+    if not decoded or any(ord(c) < 0x20 for c in decoded):
+        return None
+    return decoded
+
+
+def fiberhome_aes_decrypt(value: str) -> str | None:
+    """Decrypt a FiberHome hex AES-ECB value (PPPoE / WiFi key)."""
+    text = value.strip()
+    if len(text) < 32 or len(text) % 32 or not re.fullmatch(r"[0-9a-fA-F]+", text):
+        return None
+    try:
+        plain = aes_ecb_crypt(bytes.fromhex(text), _FIBERHOME_AES_KEY, decrypt=True)
+        decoded = plain.rstrip(b"\x00").decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not decoded or any(ord(c) < 0x20 for c in decoded):
+        return None
+    return decoded
+
+
+_CRED_ATTR = re.compile(
+    r"(user_?name|password|passwd|presharedkey|psk|secret|ssid|"
+    r"wpa.*key|key|auth.*pass)", re.IGNORECASE)
+_PASS_ATTR = re.compile(r"(password|passwd|presharedkey|psk|secret|key)", re.IGNORECASE)
+
+
+def _decrypt_value(value: str, context: str) -> tuple[str, str] | None:
+    """Return (plain, label) for a stored credential value, if decryptable."""
+    plain = huawei_dollar2_decrypt(value)
+    if plain is not None:
+        if re.fullmatch(r"[0-9a-f]{64}", plain) and re.search(
+                r"userinfo|webuser|cliuser|salt|passmode", context, re.IGNORECASE):
+            return plain, ("hash akun web (SHA256 dari hex MD5 sandi) "
+                           "hasil dekripsi $2, bukan sandi polos")
+        return plain, "sandi polos hasil dekripsi Huawei $2"
+    plain = fiberhome_aes_decrypt(value)
+    if plain is not None:
+        return plain, "sandi polos hasil dekripsi FiberHome AES-ECB"
+    return None
+
+
+def credential_summary(text: str) -> str:
+    """Side-by-side original -> decrypted listing of credential fields."""
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def add(line: str) -> None:
+        if line not in seen:
+            seen.add(line)
+            lines.append(line)
+
+    # XML-style tags with attributes (Huawei / ZTE / Nokia).
+    for tag_match in re.finditer(r"<([A-Za-z0-9_:\.\-]+)([^<>]*)>", text):
+        tag, attr_text = tag_match.group(1), tag_match.group(2)
+        attrs = re.findall(r'([A-Za-z0-9_:\.\-]+)\s*=\s*"([^"]*)"', attr_text)
+        attrs += [(k, v) for k, v in
+                  re.findall(r"([A-Za-z0-9_:\.\-]+)\s*=\s*'([^']*)'", attr_text)
+                  if k not in dict(attrs)]
+        interesting = [(k, v) for k, v in attrs if _CRED_ATTR.search(k)]
+        if not interesting:
+            continue
+        context = tag + " " + " ".join(k for k, _v in attrs)
+        for key, value in interesting:
+            line = f"[{tag}] {key} = {value}"
+            if _PASS_ATTR.search(key) and value:
+                decrypted = _decrypt_value(value, context)
+                if decrypted:
+                    line += f"  ->  {decrypted[1]}: {decrypted[0]}"
+                elif value.startswith("$2"):
+                    line += "  ->  (format $2 tidak berhasil didekripsi)"
+                else:
+                    line += "  ->  (tersimpan polos seperti di file)"
+            add(line)
+
+    # UCI-style options (FiberHome usrconfig) and key=value lines (ZTE).
+    section = ""
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        header = re.match(r"config\s+(\S+)(?:\s+'([^']*)')?", stripped)
+        if header:
+            section = " ".join(g for g in header.groups() if g)
+            continue
+        option = re.match(r"option\s+(\S+)\s+'([^']*)'", stripped)
+        pair = option or re.match(r"([A-Za-z0-9_\.\-]+)\s*=\s*'?([^'\s]+)'?", stripped)
+        if not pair:
+            continue
+        key, value = pair.group(1), pair.group(2)
+        if not _CRED_ATTR.search(key):
+            continue
+        where = f"[{section}] " if section and option else ""
+        line = f"{where}{key} = {value}"
+        if _PASS_ATTR.search(key) and value:
+            decrypted = _decrypt_value(value, section + " " + key)
+            if decrypted:
+                line += f"  ->  {decrypted[1]}: {decrypted[0]}"
+            elif value.startswith("$2"):
+                line += "  ->  (format $2 tidak berhasil didekripsi)"
+            else:
+                line += "  ->  (tersimpan polos seperti di file)"
+        add(line)
+
+    if not lines:
+        return ""
+    return ("=== Kredensial terbaca (nilai asli di file -> hasil dekripsi) ===\n"
+            + "\n".join(lines)
+            + "\n=== Isi file lengkap apa adanya ===\n")
+
+
+def _with_credential_summary(document: ConfigDocument) -> ConfigDocument:
+    if document.brand == "Windows PE":
+        return document
+    summary = credential_summary(document.text)
+    if summary and not document.text.startswith("=== Kredensial terbaca"):
+        document.text = summary + document.text
+    return document
+
+
 # ------------------------------------------------------------------ helpers
 
 def _decode_text(data: bytes) -> str | None:
@@ -370,17 +535,17 @@ def read_config(data: bytes, *, name: str = "", brand: str = "auto") -> ConfigDo
             if hint != "auto" and document.brand.lower() not in hint:
                 document.notes.append(
                     f"pilihan merek {hint}, tetapi isi file terdeteksi {document.brand}")
-            return document
+            return _with_credential_summary(document)
 
     nested = _unwrap(payload)
     if nested:
         label, text = nested
         detected = {"huawei": "Huawei", "zte": "ZTE", "fiberhome": "FiberHome"}.get(
             hint, "Umum")
-        return ConfigDocument(
+        return _with_credential_summary(ConfigDocument(
             brand=detected, format_label=label, text=text,
             xml_text=text if _looks_like_xml(text) else None,
-        )
+        ))
 
     return ConfigDocument(
         brand={"huawei": "Huawei", "zte": "ZTE", "fiberhome": "FiberHome"}.get(hint, "Umum"),

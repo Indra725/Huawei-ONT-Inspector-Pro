@@ -212,6 +212,40 @@ class Settings:
         os.replace(temp, self.path)
 
 
+
+def _make_labels_selectable(root: QWidget) -> None:
+    """Every label text can be selected and copied with Ctrl+C."""
+    for label in root.findChildren(QLabel):
+        label.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+
+
+def _copy_paste_row(get_text, set_text=None) -> QHBoxLayout:
+    """SALIN (and TEMPEL when editable) buttons for an output/input widget."""
+    row = QHBoxLayout()
+    status = QLabel("")
+    copy_button = QPushButton("SALIN")
+
+    def _copy() -> None:
+        QApplication.clipboard().setText(get_text())
+        status.setText("tersalin")
+
+    copy_button.clicked.connect(_copy)
+    row.addWidget(copy_button)
+    if set_text is not None:
+        paste_button = QPushButton("TEMPEL")
+
+        def _paste() -> None:
+            set_text(QApplication.clipboard().text())
+            status.setText("tertempel")
+
+        paste_button.clicked.connect(_paste)
+        row.addWidget(paste_button)
+    row.addWidget(status)
+    row.addStretch(1)
+    return row
+
+
 class Card(QFrame):
     """Small metric card used on the dashboard and device pages."""
 
@@ -261,7 +295,7 @@ def _make_table(headers: list[str]) -> QTableWidget:
     table.verticalHeader().setVisible(False)
     table.setAlternatingRowColors(True)
     table.setEditTriggers(QTableWidget.NoEditTriggers)
-    table.setSelectionBehavior(QTableWidget.SelectRows)
+    table.setSelectionBehavior(QTableWidget.SelectItems)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
     return table
 
@@ -760,6 +794,9 @@ class DevicePage(Page):
         refresh = QPushButton("Refresh from last scan")
         refresh.clicked.connect(self.refresh)
         self.body.addWidget(refresh, 0, Qt.AlignLeft)
+        self.body.addLayout(_copy_paste_row(lambda: "\n".join(
+            f"{name}: {card._value.text()}"
+            for name, card in self.cards.items())))
         self.refresh()
 
     def refresh(self) -> None:
@@ -841,6 +878,9 @@ class ConfigPage(Page):
         self.notes.setMaximumBlockCount(200000)
         self.notes.setPlaceholderText("format detection, safety-gate notes and section analysis")
         self.body.addWidget(self.notes, 1)
+        self.body.addLayout(_copy_paste_row(
+            self.notes.toPlainText,
+            lambda text: self.notes.setPlainText(text)))
 
         self.accounts = _make_table(
             ["Instance", "Username", "Classification", "Status", "Completeness", "Basis"]
@@ -1059,6 +1099,9 @@ class HashPage(Page):
         self.text_input.setMaximumHeight(120)
         self.body.addWidget(QLabel("Text"))
         self.body.addWidget(self.text_input)
+        self.body.addLayout(_copy_paste_row(
+            self.text_input.toPlainText,
+            lambda text: self.text_input.setPlainText(text)))
 
         row = QHBoxLayout()
         hash_text_button = QPushButton("Hash text")
@@ -1090,6 +1133,7 @@ class HashPage(Page):
         self.verdict = QLabel("")
         self.verdict.setWordWrap(True)
         self.body.addWidget(self.verdict)
+        self.body.addLayout(_copy_paste_row(lambda: self.verdict.text()))
 
         self.table = _make_table(["Kind", "Label", "SHA-256", "Bytes"])
         self.body.addWidget(self.table, 1)
@@ -1170,6 +1214,7 @@ class BackupPage(Page):
         self.verify_label = QLabel("")
         self.verify_label.setWordWrap(True)
         self.body.addWidget(self.verify_label)
+        self.body.addLayout(_copy_paste_row(lambda: self.verify_label.text()))
 
         buttons = QHBoxLayout()
         refresh = QPushButton("Refresh history")
@@ -1319,6 +1364,7 @@ class DiagnosticsPage(Page):
         self.note.setWordWrap(True)
         self.note.setObjectName("PageSubtitle")
         self.body.addWidget(self.note)
+        self.body.addLayout(_copy_paste_row(lambda: self.note.text()))
 
     def collect_now(self) -> None:
         client = self.window.client
@@ -1423,6 +1469,9 @@ class RecoveryPage(Page):
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(140)
         self.body.addWidget(self.detail)
+        self.body.addLayout(_copy_paste_row(
+            self.detail.toPlainText,
+            lambda text: self.detail.setPlainText(text)))
 
     def run_checks(self) -> None:
         host = self.host.text().strip()
@@ -1585,6 +1634,8 @@ class AboutPage(Page):
             """
         )
         self.body.addWidget(text, 1)
+        self.body.addLayout(_copy_paste_row(
+            text.toPlainText, lambda value: text.setPlainText(value)))
         wa = QPushButton("Chat WhatsApp Dev")
         wa.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl(DEV_WHATSAPP_URL)))
@@ -1664,6 +1715,7 @@ class LoginDialog(QDialog):
         self.password_edit.returnPressed.connect(self._submit)
         self.confirm_edit.returnPressed.connect(self._submit)
         self.username_edit.setFocus()
+        _make_labels_selectable(self)
 
     def _toggle_mode(self) -> None:
         self._mode = "register" if self._mode == "login" else "login"
@@ -1811,6 +1863,7 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage(f"{APP_NAME} {__version__} — ready")
         self.nav.setCurrentRow(0)
+        _make_labels_selectable(self)
 
     def set_router_type(self, router_type: str) -> None:
         """Shared Dashboard/Telnet catalog/config-reader router type."""

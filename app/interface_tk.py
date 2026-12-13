@@ -234,9 +234,17 @@ def _button(parent: tk.Misc, text: str, command: Callable[[], None],
     )
 
 
+def _clipboard_copy(widget: tk.Misc, text: str) -> None:
+    widget.clipboard_clear()
+    widget.clipboard_append(text)
+    widget.update()
+
+
 def _text_box(parent: tk.Misc, height: int = 14) -> tk.Text:
     frame = tk.Frame(parent, bg=PALETTE["bg"])
     frame.pack(fill="both", expand=True, padx=12, pady=6)
+    tools = tk.Frame(frame, bg=PALETTE["bg"])
+    tools.pack(fill="x", pady=(0, 4))
     box = tk.Text(
         frame,
         height=height,
@@ -253,6 +261,23 @@ def _text_box(parent: tk.Misc, height: int = 14) -> tk.Text:
     box.configure(yscrollcommand=scroll.set)
     box.pack(side="left", fill="both", expand=True)
     scroll.pack(side="right", fill="y")
+
+    def _copy_all() -> None:
+        _clipboard_copy(box, box.get("1.0", "end-1c"))
+
+    def _paste() -> None:
+        try:
+            text = box.clipboard_get()
+        except tk.TclError:
+            return
+        was_disabled = str(box.cget("state")) == "disabled"
+        box.configure(state="normal")
+        box.insert("insert", text)
+        if was_disabled:
+            box.configure(state="disabled")
+
+    _button(tools, "SALIN", _copy_all).pack(side="left", padx=(0, 6))
+    _button(tools, "TEMPEL", _paste).pack(side="left")
     return box
 
 
@@ -319,6 +344,7 @@ class MainWindowTk(tk.Tk):
             "write", lambda *_a: self._on_router_type_changed())
         self._login_frame: tk.Frame | None = None
         self._build_layout()
+        self._install_copy_paste_menus()
         self._show_login()
         self._poll_jobs()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -463,6 +489,57 @@ class MainWindowTk(tk.Tk):
             self._rebuild_catalog()
 
     # ---------------------------------------------------------- app login
+    def _install_copy_paste_menus(self) -> None:
+        """Right-click Salin/Tempel/Pilih Semua on every text widget/label."""
+        def show_menu(event: tk.Event) -> None:
+            widget = event.widget
+            menu = tk.Menu(self, tearoff=0)
+
+            def do_copy() -> None:
+                try:
+                    text = widget.get("sel.first", "sel.last")
+                except Exception:
+                    try:
+                        text = widget.get()
+                    except Exception:
+                        text = str(widget.cget("text"))
+                _clipboard_copy(self, text)
+
+            def do_paste() -> None:
+                try:
+                    text = self.clipboard_get()
+                except tk.TclError:
+                    return
+                was_disabled = False
+                try:
+                    was_disabled = str(widget.cget("state")) == "disabled"
+                    if was_disabled:
+                        widget.configure(state="normal")
+                    widget.insert("insert", text)
+                except Exception:
+                    pass
+                finally:
+                    if was_disabled:
+                        widget.configure(state="disabled")
+
+            def do_select_all() -> None:
+                try:
+                    widget.select_range(0, "end")
+                except Exception:
+                    try:
+                        widget.tag_add("sel", "1.0", "end")
+                    except Exception:
+                        pass
+
+            menu.add_command(label="Salin", command=do_copy)
+            if not isinstance(widget, tk.Label):
+                menu.add_command(label="Tempel", command=do_paste)
+                menu.add_command(label="Pilih Semua", command=do_select_all)
+            menu.tk_popup(event.x_root, event.y_root)
+
+        for cls in ("Entry", "Text", "Label"):
+            self.bind_class(cls, "<Button-3>", show_menu, add="+")
+
     def _show_login(self) -> None:
         """Full-window login / register gate shown before the main menu."""
         if self._login_frame is not None:
