@@ -19,6 +19,16 @@ import org.junit.Test
 class CoreTest {
 
     @Test
+    fun sessionTokenHashVector() {
+        // Only the hash is stored in SQLite; raw token never persisted there.
+        assertEquals(
+            "229dfca6c2b1fe88bae75f2bddc51a853aa9f699ad6341286e148afb0d4901d1",
+            AccountStore.tokenHash("token-uji")
+        )
+    }
+
+
+    @Test
     fun sha256KnownVector() {
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",

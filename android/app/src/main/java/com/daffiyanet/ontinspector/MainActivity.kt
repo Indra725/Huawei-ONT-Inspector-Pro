@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -164,8 +166,28 @@ fun InspectorApp() {
     val context = LocalContext.current
     val accounts = remember { AccountStore(context) }
     var currentUser by remember { mutableStateOf<String?>(null) }
+    var currentSessionId by remember { mutableStateOf<String?>(null) }
+    var checkingSession by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        val remembered = withContext(Dispatchers.IO) { accounts.autoLogin() }
+        if (remembered != null) {
+            currentUser = remembered.first
+            currentSessionId = remembered.second
+        }
+        checkingSession = false
+    }
+    if (checkingSession) {
+        Column(
+            Modifier.fillMaxSize().background(Bg).padding(20.dp),
+            verticalArrangement = Arrangement.Center
+        ) { Text("Memeriksa sesi login...", color = InkDim) }
+        return
+    }
     if (currentUser == null) {
-        LoginScreen(accounts) { currentUser = it }
+        LoginScreen(accounts) { user, sessionId ->
+            currentUser = user
+            currentSessionId = sessionId
+        }
         return
     }
     var page by remember { mutableStateOf(0) }
@@ -220,9 +242,16 @@ fun InspectorApp() {
                     )
                     Spacer(Modifier.height(8.dp))
                     GhostButton("LOGOUT") {
-                        scope.launch { drawer.close() }
-                        currentUser = null
-                        page = 0
+                        scope.launch {
+                            drawer.close()
+                            withContext(Dispatchers.IO) {
+                                accounts.logoutSession(
+                                    currentSessionId, currentUser ?: "")
+                            }
+                            currentSessionId = null
+                            currentUser = null
+                            page = 0
+                        }
                     }
                 }
             }
@@ -285,7 +314,7 @@ fun InspectorApp() {
                     6 -> DiagnosticsPage(host, { host = it })
                     7 -> LanDevicesPage(host, { host = it })
                     8 -> RecoveryPage(host, { host = it })
-                    9 -> SettingsPage(host, { host = it })
+                    9 -> SettingsPage(host, { host = it }, accounts, currentUser ?: "", currentSessionId) { currentUser = null; currentSessionId = null; page = 0 }
                     else -> AboutPage()
                 }
               }
@@ -296,13 +325,14 @@ fun InspectorApp() {
 
 
 @Composable
-fun LoginScreen(accounts: AccountStore, onSignedIn: (String) -> Unit) {
+fun LoginScreen(accounts: AccountStore, onSignedIn: (String, String) -> Unit) {
     var mode by remember { mutableStateOf("login") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
+    var rememberDevice by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
     Column(
@@ -330,6 +360,12 @@ fun LoginScreen(accounts: AccountStore, onSignedIn: (String) -> Unit) {
             if (mode == "register") {
                 Field(confirm, { confirm = it }, "Ulangi sandi", password = true)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = rememberDevice,
+                    onCheckedChange = { rememberDevice = it })
+                Text("Ingat Perangkat Ini", color = Ink, fontSize = 15.sp)
+            }
             if (error.isNotEmpty()) {
                 Text(error, color = Color(0xFFF87171), fontSize = 14.sp)
             }
@@ -345,22 +381,31 @@ fun LoginScreen(accounts: AccountStore, onSignedIn: (String) -> Unit) {
                     val pass = password
                     password = ""; confirm = ""
                     scope.launch {
+                        val remember = rememberDevice
                         val result = withContext(Dispatchers.IO) {
-                            if (mode == "login") {
-                                accounts.authenticate(user, pass)?.let { null to it }
-                                    ?: ("Username atau sandi salah." to null)
+                            var registerError: String? = null
+                            val signedIn = if (mode == "login") {
+                                accounts.authenticate(user, pass)
                             } else {
-                                val err = accounts.register(user, pass)
-                                if (err == null) {
-                                    null to accounts.authenticate(user, pass)
-                                } else {
-                                    err to null
-                                }
+                                registerError = accounts.register(user, pass)
+                                if (registerError == null)
+                                    accounts.authenticate(user, pass)
+                                else null
+                            }
+                            if (signedIn != null) {
+                                val sessionId = accounts.createSession(
+                                    signedIn, remember)
+                                Triple(null, signedIn, sessionId)
+                            } else {
+                                Triple(
+                                    registerError
+                                        ?: "Username atau sandi salah.",
+                                    null, null)
                             }
                         }
-                        val (err, signedIn) = result
-                        if (signedIn != null) {
-                            onSignedIn(signedIn)
+                        val (err, signedIn, sessionId) = result
+                        if (signedIn != null && sessionId != null) {
+                            onSignedIn(signedIn, sessionId)
                         } else {
                             error = err ?: "Gagal. Coba lagi."
                         }
@@ -989,7 +1034,14 @@ fun RecoveryPage(host: String, onHost: (String) -> Unit) {
 }
 
 @Composable
-fun SettingsPage(host: String, onHost: (String) -> Unit) {
+fun SettingsPage(
+    host: String,
+    onHost: (String) -> Unit,
+    accounts: AccountStore,
+    currentUser: String,
+    currentSessionId: String?,
+    onLoggedOut: () -> Unit
+) {
     PageTitle("Application Settings", "Non-secret preferences only.")
     PanelCard("Connection defaults") {
         Field(host, onHost, "IP / host ONT default")
@@ -1000,6 +1052,119 @@ fun SettingsPage(host: String, onHost: (String) -> Unit) {
             color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
         )
         DevContact()
+    }
+    DeviceManagerCard(accounts, currentUser, currentSessionId, onLoggedOut)
+}
+
+@Composable
+fun DeviceManagerCard(
+    accounts: AccountStore,
+    currentUser: String,
+    currentSessionId: String?,
+    onLoggedOut: () -> Unit
+) {
+    var output by remember { mutableStateOf("Memuat sesi...") }
+    var sessionIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var days by remember { mutableStateOf("") }
+    var maxDevices by remember { mutableStateOf("") }
+    var revokeNumber by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val isAdmin = currentUser.lowercase() == AccountStore.DEV_USERNAME
+
+    fun fmt(ts: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+            .format(java.util.Date(ts * 1000))
+
+    fun refresh() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val sessions = accounts.listSessions()
+                val lines = mutableListOf<String>()
+                if (sessions.isEmpty()) lines.add("Belum ada sesi login.")
+                sessions.forEachIndexed { i, info ->
+                    val status = when {
+                        info.active -> "AKTIF"
+                        info.revoked -> "DICABUT"
+                        else -> "KEDALUWARSA"
+                    }
+                    val marker = if (info.sessionId == currentSessionId)
+                        " (perangkat ini)" else ""
+                    lines.add(
+                        "[${i + 1}] ${info.username} - ${info.deviceName} " +
+                            "(${info.deviceModel})$marker\n" +
+                            "    status $status, login terakhir " +
+                            "${fmt(info.lastLoginAt)}, kedaluwarsa " +
+                            fmt(info.expiresAt))
+                }
+                if (isAdmin) {
+                    lines.add("\nAkun lokal: " + accounts.listUsers().joinToString())
+                    lines.add("Riwayat login terakhir:")
+                    accounts.loginHistory(20).forEach { line ->
+                        val parts = line.split(" ", limit = 2)
+                        val at = parts[0].toLongOrNull()
+                        lines.add(
+                            "  " + (if (at != null) fmt(at) else parts[0]) +
+                                " " + (parts.getOrNull(1) ?: ""))
+                    }
+                }
+                Triple(lines.joinToString("\n"),
+                    sessions.map { it.sessionId },
+                    accounts.sessionDays to accounts.maxDevices)
+            }
+            output = result.first
+            sessionIds = result.second
+            days = result.third.first.toString()
+            maxDevices = result.third.second.toString()
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+
+    PanelCard("Device Manager (sesi login lokal)") {
+        OutputCard(output)
+        GhostButton("MUAT ULANG SESI") { refresh() }
+        GhostButton("LOGOUT PERANGKAT INI") {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    accounts.logoutSession(currentSessionId, currentUser)
+                }
+                onLoggedOut()
+            }
+        }
+        if (isAdmin) {
+            Field(revokeNumber, { revokeNumber = it }, "Nomor sesi yang dicabut")
+            GhostButton("CABUT SESI (ADMIN)") {
+                val number = revokeNumber.toIntOrNull()
+                if (number != null && number in 1..sessionIds.size) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            accounts.revokeSession(sessionIds[number - 1])
+                        }
+                        refresh()
+                    }
+                }
+            }
+            GhostButton("LOGOUT SEMUA (ADMIN)") {
+                scope.launch {
+                    withContext(Dispatchers.IO) { accounts.logoutAll() }
+                    refresh()
+                }
+            }
+        }
+        Field(days, { days = it }, "Masa berlaku sesi (hari)")
+        Field(maxDevices, { maxDevices = it }, "Batas perangkat per akun")
+        PrimaryButton("SIMPAN PENGATURAN SESI") {
+            val d = days.toIntOrNull()
+            val m = maxDevices.toIntOrNull()
+            if (d != null && m != null) {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        accounts.setSetting("session_days", maxOf(1, d))
+                        accounts.setSetting("max_devices", maxOf(1, m))
+                    }
+                    refresh()
+                }
+            }
+        }
     }
 }
 

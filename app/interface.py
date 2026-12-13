@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, APP_PUBLISHER, DEV_CONTACT, DEV_WHATSAPP_URL, __version__
-from .accounts import AccountError, AccountStore
+from .accounts import AccountError, AccountStore, is_dev_username
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
@@ -1616,7 +1616,103 @@ class SettingsPage(Page):
         info.setWordWrap(True)
         info.setObjectName("PageSubtitle")
         self.body.addWidget(info)
+
+        dm_title = QLabel("Device Manager (sesi login lokal)")
+        self.body.addWidget(dm_title)
+        self.dm_text = QTextEdit()
+        self.dm_text.setReadOnly(True)
+        self.dm_text.setMinimumHeight(140)
+        self.body.addWidget(self.dm_text)
+        dm_row = QHBoxLayout()
+        for caption, handler in (
+            ("Muat ulang sesi", self.refresh_device_manager),
+            ("Logout perangkat ini", lambda: self.window._logout()),
+            ("Cabut sesi terpilih (admin)", self._dm_revoke),
+            ("Logout semua (admin)", self._dm_logout_all),
+        ):
+            button = QPushButton(caption)
+            button.clicked.connect(handler)
+            dm_row.addWidget(button)
+        self.body.addLayout(dm_row)
+        cfg = QFormLayout()
+        self.dm_days = QSpinBox()
+        self.dm_days.setRange(1, 3650)
+        self.dm_days.setValue(window.accounts.session_days)
+        self.dm_max = QSpinBox()
+        self.dm_max.setRange(1, 1000)
+        self.dm_max.setValue(window.accounts.max_devices)
+        cfg.addRow("Masa berlaku sesi (hari)", self.dm_days)
+        cfg.addRow("Batas perangkat per akun", self.dm_max)
+        self.body.addLayout(cfg)
+        dm_save = QPushButton("Simpan pengaturan sesi")
+        dm_save.clicked.connect(self._dm_save_config)
+        self.body.addWidget(dm_save, 0, Qt.AlignLeft)
         self.body.addStretch(1)
+
+    def refresh_device_manager(self) -> None:
+        import datetime
+
+        def fmt(ts: int) -> str:
+            return datetime.datetime.fromtimestamp(ts).strftime(
+                "%Y-%m-%d %H:%M")
+
+        accounts = self.window.accounts
+        lines = []
+        self._dm_ids = []
+        for info in accounts.list_sessions():
+            self._dm_ids.append(info.session_id)
+            status = "AKTIF" if info.active else (
+                "DICABUT" if info.revoked else "KEDALUWARSA")
+            marker = " (perangkat ini)" if (
+                info.session_id == self.window.current_session_id) else ""
+            lines.append(
+                f"[{len(self._dm_ids)}] {info.username} - "
+                f"{info.device_name} ({info.device_model}){marker}\n"
+                f"    status {status}, login terakhir "
+                f"{fmt(info.last_login_at)}, kedaluwarsa "
+                f"{fmt(info.expires_at)}")
+        if not lines:
+            lines.append("Belum ada sesi login.")
+        user = self.window.current_user
+        if user and is_dev_username(user):
+            lines.append("\nAkun lokal: " + ", ".join(accounts.list_users()))
+            lines.append("Riwayat login terakhir:")
+            for name, event, dev, at in accounts.login_history(20):
+                lines.append(f"  {fmt(at)} {name} {event} di {dev}")
+        self.dm_text.setPlainText("\n".join(lines))
+
+    def _dm_admin_only(self) -> bool:
+        user = self.window.current_user
+        if user and is_dev_username(user):
+            return True
+        QMessageBox.information(self, "Device Manager", "Hanya admin dev.")
+        return False
+
+    def _dm_revoke(self) -> None:
+        if not self._dm_admin_only():
+            return
+        number, ok = _prompt_text(
+            self, "Cabut sesi", "Nomor sesi pada daftar:")
+        ids = getattr(self, "_dm_ids", [])
+        if ok and number.strip().isdigit():
+            index = int(number.strip())
+            if 1 <= index <= len(ids):
+                self.window.accounts.revoke_session(ids[index - 1])
+                self.refresh_device_manager()
+
+    def _dm_logout_all(self) -> None:
+        if not self._dm_admin_only():
+            return
+        count = self.window.accounts.logout_all()
+        QMessageBox.information(
+            self, "Device Manager", f"{count} sesi dicabut.")
+        self.refresh_device_manager()
+
+    def _dm_save_config(self) -> None:
+        self.window.accounts.set_setting("session_days", self.dm_days.value())
+        self.window.accounts.set_setting("max_devices", self.dm_max.value())
+        QMessageBox.information(
+            self, "Device Manager", "Pengaturan sesi disimpan.")
 
     def save(self) -> None:
         try:
@@ -1700,6 +1796,7 @@ class LoginDialog(QDialog):
         super().__init__(parent)
         self.accounts = accounts
         self.current_user: str | None = None
+        self.current_session_id: str | None = None
         self._mode = "login"
         self.setWindowTitle(f"{APP_NAME} {__version__} - Login")
         self.setMinimumWidth(420)
@@ -1732,6 +1829,9 @@ class LoginDialog(QDialog):
         self.confirm_label.hide()
         self.confirm_edit.hide()
 
+        self.remember_check = QCheckBox("Ingat Perangkat Ini")
+        self.remember_check.setChecked(True)
+        layout.addWidget(self.remember_check)
         self.error_label = QLabel("")
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet(f"color: {PALETTE['error']};")
@@ -1789,15 +1889,27 @@ class LoginDialog(QDialog):
         if user is None:
             self.error_label.setText("Username atau sandi salah.")
             return
+        self.current_session_id, _token = self.accounts.create_session(
+            user, remember=self.remember_check.isChecked())
         self.current_user = user
         self.accept()
 
 
 def prompt_login(window: "MainWindow") -> bool:
-    """Show the login gate; True when signed in (window user is set)."""
+    """Show the login gate; True when signed in (window user is set).
+
+    A valid remembered session signs in automatically (token rotated).
+    """
+    remembered = window.accounts.auto_login()
+    if remembered is not None:
+        user, session_id = remembered
+        window.current_session_id = session_id
+        window.set_current_user(user)
+        return True
     dialog = LoginDialog(window.accounts, window)
     if dialog.exec() != QDialog.Accepted or dialog.current_user is None:
         return False
+    window.current_session_id = dialog.current_session_id
     window.set_current_user(dialog.current_user)
     return True
 
@@ -1820,6 +1932,7 @@ class MainWindow(QMainWindow):
         self._syncing_router_type = False
         self.accounts = AccountStore()
         self.current_user: str | None = None
+        self.current_session_id: str | None = None
         self.backups = BackupManager()
         self.client: TelnetClient | None = None
         self.identity: Any = None
@@ -1934,6 +2047,9 @@ class MainWindow(QMainWindow):
 
     def _logout(self) -> None:
         self.detach_client()
+        self.accounts.logout_session(self.current_session_id,
+                                     self.current_user or "")
+        self.current_session_id = None
         self.set_current_user(None)
         self.hide()
         if prompt_login(self):
@@ -1946,6 +2062,8 @@ class MainWindow(QMainWindow):
     def _on_nav(self, index: int) -> None:
         if 0 <= index < self.stack.count():
             self.stack.setCurrentIndex(index)
+            if index == 9:
+                self.settings_page.refresh_device_manager()
             self.statusBar().showMessage(f"{NAV_ENTRIES[index]}  -  {APP_NAME} {__version__}")
 
     # ------------------------------------------------------------- task glue

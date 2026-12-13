@@ -32,7 +32,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from . import APP_NAME, APP_PUBLISHER, APP_SLUG, DEV_CONTACT, DEV_WHATSAPP_URL, __version__
-from .accounts import AccountError, AccountStore
+from .accounts import AccountError, AccountStore, is_dev_username
 from .backup_manager import BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_analyzer import analyze_config, describe_backup_requirement
@@ -339,6 +339,7 @@ class MainWindowTk(tk.Tk):
 
         self.accounts = AccountStore()
         self.current_user: str | None = None
+        self.current_session_id: str | None = None
         # Shared Dashboard/Telnet/Config state: IP/host + router type.
         self.var_host = tk.StringVar(value=str(self.settings.values["host"]))
         self.var_router_type = tk.StringVar(value="Huawei")
@@ -347,7 +348,13 @@ class MainWindowTk(tk.Tk):
         self._login_frame: tk.Frame | None = None
         self._build_layout()
         self._install_copy_paste_menus()
-        self._show_login()
+        remembered = self.accounts.auto_login()
+        if remembered is not None:
+            self.current_user, self.current_session_id = remembered
+            self.user_label.configure(
+                text=f"Masuk sebagai: {self.current_user}")
+        else:
+            self._show_login()
         self._poll_jobs()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._log_dashboard("Application started (Tkinter edition).")
@@ -448,6 +455,8 @@ class MainWindowTk(tk.Tk):
             self._refresh_device()
         elif index == 5:
             self._refresh_backups()
+        elif index == 9:
+            self._refresh_device_manager()
 
     # ---------------------------------------------------------- threading
     def run_async(self, work: Callable[[], Any],
@@ -595,6 +604,13 @@ class MainWindowTk(tk.Tk):
             insertbackground=PALETTE["text"], relief="flat",
             font=("Segoe UI", 11))
         self._login_confirm.bind("<Return>", lambda _e: self._login_submit())
+        self._login_remember = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            card, text="Ingat Perangkat Ini", variable=self._login_remember,
+            bg=PALETTE["panel"], fg=PALETTE["text"],
+            activebackground=PALETTE["panel"],
+            activeforeground=PALETTE["text"], selectcolor=PALETTE["panel_alt"],
+            font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(10, 0))
         self._login_error = tk.Label(
             card, text="", bg=PALETTE["panel"], fg=PALETTE["error"],
             font=("Segoe UI", 9), anchor="w", wraplength=360, justify="left")
@@ -667,6 +683,8 @@ class MainWindowTk(tk.Tk):
         if user is None:
             self._login_error.configure(text="Username atau sandi salah.")
             return
+        self.current_session_id, _token = self.accounts.create_session(
+            user, remember=bool(self._login_remember.get()))
         self.current_user = user
         self.user_label.configure(text=f"Masuk sebagai: {user}")
         if self._login_frame is not None:
@@ -682,6 +700,9 @@ class MainWindowTk(tk.Tk):
             except Exception:  # noqa: BLE001
                 pass
             self.client = None
+        self.accounts.logout_session(self.current_session_id,
+                                     self.current_user or "")
+        self.current_session_id = None
         self.current_user = None
         self.user_label.configure(text="")
         self._set_chip("DISCONNECTED", False)
@@ -1518,7 +1539,101 @@ f"\nCompare: {verdict} - {result.note}\n",
             anchor="w", padx=12)
         _label(page, f"Backup store: {self.backups.root}", dim=True, size=9).pack(
             anchor="w", padx=12)
+        _label(page, "Device Manager (sesi login lokal)", size=11).pack(
+            anchor="w", padx=12, pady=(14, 4))
+        self.dm_box = _text_box(page, height=10)
+        dm_row = tk.Frame(page, bg=PALETTE["bg"])
+        dm_row.pack(fill="x", padx=12, pady=4)
+        _button(dm_row, "Muat ulang sesi",
+                self._refresh_device_manager).pack(side="left", padx=(0, 6))
+        _button(dm_row, "Logout perangkat ini",
+                self._logout).pack(side="left", padx=(0, 6))
+        self.dm_admin_row = tk.Frame(page, bg=PALETTE["bg"])
+        self.dm_admin_row.pack(fill="x", padx=12, pady=2)
+        _button(self.dm_admin_row, "Cabut sesi terpilih (admin)",
+                self._dm_revoke_selected).pack(side="left", padx=(0, 6))
+        _button(self.dm_admin_row, "Logout semua (admin)",
+                self._dm_logout_all).pack(side="left", padx=(0, 6))
+        cfg = tk.Frame(page, bg=PALETTE["bg"])
+        cfg.pack(fill="x", padx=12, pady=4)
+        _label(cfg, "Masa berlaku sesi (hari)", dim=True).grid(
+            row=0, column=0, sticky="w", pady=2)
+        self.dm_days = tk.StringVar(value=str(self.accounts.session_days))
+        _entry(cfg, self.dm_days).grid(row=0, column=1, sticky="w", padx=8)
+        _label(cfg, "Batas perangkat per akun", dim=True).grid(
+            row=1, column=0, sticky="w", pady=2)
+        self.dm_max = tk.StringVar(value=str(self.accounts.max_devices))
+        _entry(cfg, self.dm_max).grid(row=1, column=1, sticky="w", padx=8)
+        _button(cfg, "Simpan pengaturan sesi",
+                self._dm_save_config).grid(row=2, column=1, sticky="w",
+                                           padx=8, pady=4)
         return page
+
+    def _refresh_device_manager(self) -> None:
+        import datetime
+
+        def fmt(ts: int) -> str:
+            return datetime.datetime.fromtimestamp(ts).strftime(
+                "%Y-%m-%d %H:%M")
+
+        lines = []
+        self._dm_session_ids = []
+        for info in self.accounts.list_sessions():
+            self._dm_session_ids.append(info.session_id)
+            status = "AKTIF" if info.active else (
+                "DICABUT" if info.revoked else "KEDALUWARSA")
+            marker = " (perangkat ini)" if (
+                info.session_id == self.current_session_id) else ""
+            lines.append(
+                f"[{len(self._dm_session_ids)}] {info.username} - "
+                f"{info.device_name} ({info.device_model}){marker}\n"
+                f"    status {status}, login terakhir "
+                f"{fmt(info.last_login_at)}, kedaluwarsa "
+                f"{fmt(info.expires_at)}")
+        if not lines:
+            lines.append("Belum ada sesi login.")
+        if self.current_user and is_dev_username(self.current_user):
+            lines.append("\nAkun lokal: " +
+                         ", ".join(self.accounts.list_users()))
+            lines.append("Riwayat login terakhir:")
+            for user, event, dev, at in self.accounts.login_history(20):
+                lines.append(f"  {fmt(at)} {user} {event} di {dev}")
+            lines.append(
+                "\nAdmin: gunakan tombol Cabut sesi terpilih / "
+                "Logout semua di bawah.")
+        _set_text(self.dm_box, "\n".join(lines))
+
+    def _dm_revoke_selected(self) -> None:
+        if not (self.current_user and is_dev_username(self.current_user)):
+            messagebox.showinfo(APP_NAME, "Hanya admin dev.")
+            return
+        from tkinter import simpledialog
+
+        number = simpledialog.askinteger(
+            APP_NAME, "Nomor sesi yang dicabut (lihat daftar):", parent=self)
+        ids = getattr(self, "_dm_session_ids", [])
+        if number and 1 <= number <= len(ids):
+            self.accounts.revoke_session(ids[number - 1])
+            self._refresh_device_manager()
+
+    def _dm_logout_all(self) -> None:
+        if not (self.current_user and is_dev_username(self.current_user)):
+            messagebox.showinfo(APP_NAME, "Hanya admin dev.")
+            return
+        count = self.accounts.logout_all()
+        messagebox.showinfo(APP_NAME, f"{count} sesi dicabut.")
+        self._refresh_device_manager()
+
+    def _dm_save_config(self) -> None:
+        try:
+            days = max(1, int(self.dm_days.get().strip()))
+            limit = max(1, int(self.dm_max.get().strip()))
+        except ValueError:
+            messagebox.showerror(APP_NAME, "Angka tidak valid.")
+            return
+        self.accounts.set_setting("session_days", days)
+        self.accounts.set_setting("max_devices", limit)
+        messagebox.showinfo(APP_NAME, "Pengaturan sesi disimpan.")
 
     def _settings_save(self) -> None:
         try:
