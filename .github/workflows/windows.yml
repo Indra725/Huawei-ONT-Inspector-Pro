@@ -1,0 +1,158 @@
+# .github/workflows/windows.yml
+#
+# Independent from android.yml: a failure here never blocks the Android build.
+#
+# Pipeline: compile check -> pytest -> headless self-test -> PyInstaller
+#           -> verify packaged exe -> artifact -> Release on tag.
+#
+# REQUIRED FILES (verify they exist before the first run):
+#   requirements.txt
+#   requirements-dev.txt      (pytest; optional, handled below)
+#   launcher.py
+#   assets/icon.ico           <-- referenced by --icon
+#   build/version_info.txt    <-- referenced by --version-file
+#
+# WHY $LASTEXITCODE AND NOT STDOUT:
+#   The build uses --windowed, so sys.stdout is None inside the packaged exe.
+#   _emit() in app/main.py falls back to a log file. Console output therefore
+#   proves nothing; the process exit code is the only reliable signal, and
+#   --self-test returns 0 on success and 1 on failure by design.
+
+name: Windows build
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          if (Test-Path requirements-dev.txt) {
+            pip install -r requirements-dev.txt
+          } else {
+            pip install pytest
+          }
+          pip install pyinstaller
+
+      - name: Compile check
+        shell: pwsh
+        run: |
+          python -m compileall -q app tests launcher.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run unit tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest tests/ -q --maxfail=1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Headless self-test from source
+        shell: pwsh
+        run: |
+          python -c "from app.main import main; raise SystemExit(main(['--self-test']))"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build executable
+        shell: pwsh
+        run: |
+          $pyiArgs = @(
+            '--noconfirm', '--clean', '--onefile', '--windowed',
+            '--name', 'Huawei_ONT_Inspector_Pro'
+          )
+          if (Test-Path 'assets/icon.ico') {
+            $pyiArgs += @('--icon', 'assets/icon.ico')
+          } else {
+            Write-Warning 'assets/icon.ico missing; building without an icon'
+          }
+          if (Test-Path 'build/version_info.txt') {
+            $pyiArgs += @('--version-file', 'build/version_info.txt')
+          } else {
+            Write-Warning 'build/version_info.txt missing; no version metadata'
+          }
+          $pyiArgs += 'launcher.py'
+          pyinstaller @pyiArgs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Verify packaged executable
+        shell: pwsh
+        run: |
+          $exe = 'dist/Huawei_ONT_Inspector_Pro.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Error 'executable was not produced'
+            exit 1
+          }
+          $bytes = (Get-Item $exe).Length
+          Write-Host "artifact size: $bytes bytes"
+          if ($bytes -lt 1MB) {
+            Write-Error "artifact is implausibly small ($bytes bytes)"
+            exit 1
+          }
+
+          # --windowed means stdout is None inside the exe. Exit code is the signal.
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "--version returned $LASTEXITCODE"
+            exit 1
+          }
+
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "--self-test returned $LASTEXITCODE"
+            exit 1
+          }
+
+          # Supplementary evidence: _emit() writes here when stdout is absent.
+          $log = Join-Path $env:LOCALAPPDATA 'HuaweiONTInspectorPro\cli-output.log'
+          if (Test-Path $log) {
+            Write-Host '---- packaged CLI output (tail) ----'
+            Get-Content $log -Tail 25
+          } else {
+            Write-Warning 'cli-output.log not found; relying on exit codes only'
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Huawei_ONT_Inspector_Pro-windows-x64
+          path: dist/Huawei_ONT_Inspector_Pro.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Huawei_ONT_Inspector_Pro.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
