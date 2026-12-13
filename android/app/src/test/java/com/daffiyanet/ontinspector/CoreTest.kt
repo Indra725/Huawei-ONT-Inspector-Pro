@@ -165,6 +165,20 @@ class CoreTest {
     }
 
     @Test
+    fun credentialDecryptHuaweiDollar2XmlEntitiesAndLongValue() {
+        // Body contains < & " stored escaped as XML entities.
+        val escaped = "\$2*Hl%Laun6-;\\`#LzI&lt;`&amp;.,OV&quot;\\a8M#-:" +
+            "&quot;D\$[oh:%\$"
+        assertEquals("sandi-entitas-1", ConfigReader.huaweiDollar2Decrypt(escaped))
+        // Long multi-block value (64-char digest) with entities.
+        val longEscaped = "\$2|_XXF6k{G7U,yO(iwK-T75%q;dY3gLogst835~_)}Yx9-" +
+            "&quot;Qi:3(/u4.y_ps!Hq8o+:Nk&lt;Vn5ANO~s}j0[oh:%,HR1&amp;Z};" +
+            "(&apos;+V%|&apos;\$"
+        val plain = ConfigReader.huaweiDollar2Decrypt(longEscaped)
+        assertEquals(64, plain?.length)
+    }
+
+    @Test
     fun telnetCodecStripsIacAndRefuses() {
         val data = byteArrayOf(255.toByte(), 251.toByte(), 1, 'L'.code.toByte(),
             'o'.code.toByte(), 'g'.code.toByte(), 'i'.code.toByte(), 'n'.code.toByte(),

@@ -10,7 +10,8 @@ import struct
 import tarfile
 import zlib
 
-from app.config_reader import aes_cbc_crypt, analyze_pe, read_config
+from app.config_reader import (
+    aes_cbc_crypt, analyze_pe, huawei_dollar2_decrypt, read_config)
 
 XML = (
     b'<?xml version="1.0"?><InternetGatewayDevice>'
@@ -170,11 +171,11 @@ def _b93_encode(data: bytes) -> str:
     return "".join(out)
 
 
-def _dollar2(plain: str) -> str:
+def _dollar2(plain: str, iv_seed: int = 16) -> str:
     from app.config_reader import _HUAWEI_DOLLAR2_KEY
     raw = plain.encode()
     raw += b"\x00" * ((16 - len(raw) % 16) % 16)
-    iv = bytes(range(16, 32))
+    iv = bytes((iv_seed + i) & 0xFF for i in range(16))
     ciphertext = aes_cbc_crypt(raw, _HUAWEI_DOLLAR2_KEY, iv, decrypt=False)
     return "$2" + _b93_encode(ciphertext + iv) + "$"
 
@@ -223,3 +224,64 @@ def test_fiberhome_pppoe_aes_ecb_decrypted_plain():
     assert "pelanggan02" in doc.text
     assert hex_value in doc.text
     assert "sandi polos hasil dekripsi FiberHome AES-ECB: sandi-fiber-789" in doc.text
+
+
+def _xml_escape(value: str) -> str:
+    return (value.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;")
+            .replace("'", "&apos;"))
+
+
+def test_huawei_dollar2_xml_entities_unescaped_before_decrypt():
+    # Find encodings whose base-93 body really contains XML-special
+    # characters, then store them escaped exactly as hw_ctree XML does.
+    specials = set('<>&"\'')
+    covered: set[str] = set()
+    cases = []
+    for seed in range(256):
+        encoded = _dollar2("sandi-entitas-1", iv_seed=seed)
+        found = specials & set(encoded)
+        if found - covered:
+            covered |= found
+            cases.append(encoded)
+        if covered == specials:
+            break
+    assert covered == specials  # fixture really exercises every entity
+    for encoded in cases:
+        escaped = _xml_escape(encoded)
+        assert "&" in escaped
+        assert huawei_dollar2_decrypt(escaped) == "sandi-entitas-1"
+        xml = (
+            '<InternetGatewayDevice><WANPPPConnection '
+            f'Username="pelanggan01" Password="{escaped}"/>'
+            '</InternetGatewayDevice>'
+        ).encode()
+        doc = read_config(xml, name="hw_ctree.xml", brand="huawei")
+        assert "sandi polos hasil dekripsi Huawei $2: sandi-entitas-1" in doc.text
+        assert "tidak berhasil didekripsi" not in doc.text
+
+
+def test_huawei_dollar2_long_multiblock_and_double_dollar_terminator():
+    # Long web/CLI account value: 64-char digest = 4 AES blocks + IV.
+    digest = hashlib.sha256(
+        hashlib.md5(b"contoh-sandi-panjang").hexdigest().encode()).hexdigest()
+    encoded = _dollar2(digest)
+    assert len(encoded) == 103
+    assert huawei_dollar2_decrypt(encoded) == digest
+    assert huawei_dollar2_decrypt(_xml_escape(encoded)) == digest
+
+    # Even longer plain value spanning many blocks.
+    long_plain = "sandi-sangat-panjang-" * 6
+    assert huawei_dollar2_decrypt(_dollar2(long_plain)) == long_plain
+
+    # Body itself ending in "$": stored value ends with "$$" and only
+    # the final terminator may be stripped.
+    for seed in range(4096):
+        candidate = _dollar2("sandi-terminator", iv_seed=seed)
+        if candidate.endswith("$$"):
+            assert huawei_dollar2_decrypt(candidate) == "sandi-terminator"
+            assert huawei_dollar2_decrypt(
+                _xml_escape(candidate)) == "sandi-terminator"
+            break
+    else:  # pragma: no cover - deterministic fixture search
+        raise AssertionError("no $$ fixture found")

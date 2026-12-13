@@ -180,9 +180,34 @@ object ConfigReader {
         return out.toByteArray()
     }
 
+    // In the XML the base-93 body may contain < > & " ' escaped as
+    // &lt; &gt; &amp; &quot; &apos; (or numeric entities); unescape in a
+    // single pass first, otherwise decoding fails on the longer body.
+    private fun xmlUnescape(value: String): String =
+        Regex("&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|amp|quot|apos);")
+            .replace(value) { match ->
+                val entity = match.groupValues[1]
+                when {
+                    entity == "lt" -> "<"
+                    entity == "gt" -> ">"
+                    entity == "amp" -> "&"
+                    entity == "quot" -> "\""
+                    entity == "apos" -> "'"
+                    entity.startsWith("#x") ->
+                        entity.drop(2).toIntOrNull(16)?.toChar()?.toString()
+                            ?: match.value
+                    entity.startsWith("#") ->
+                        entity.drop(1).toIntOrNull()?.toChar()?.toString()
+                            ?: match.value
+                    else -> match.value
+                }
+            }
+
     fun huaweiDollar2Decrypt(value: String): String? {
-        val text = value.trim()
+        val text = xmlUnescape(value.trim())
         if (!text.startsWith("$2")) return null
+        // Strip exactly one trailing "$" terminator; a body ending in
+        // "$" shows as "$$" and must keep its final digit.
         val body = if (text.endsWith("$") && text.length > 3)
             text.substring(2, text.length - 1) else text.substring(2)
         if (body.isEmpty() || body.length % 5 != 0) return null

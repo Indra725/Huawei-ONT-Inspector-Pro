@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import html
 import hmac
 import io
 import re
@@ -217,9 +218,14 @@ def _b93_decode(body: str) -> bytes:
 
 def huawei_dollar2_decrypt(value: str) -> str | None:
     """Decrypt a Huawei $2 (PassMode 2) value; None if it does not fit."""
-    text = value.strip()
+    # In the XML the base-93 body may contain < > & " ' escaped as
+    # &lt; &gt; &amp; &quot; &apos; (or numeric entities); unescape first,
+    # otherwise the body length is not a multiple of 5 and decoding fails.
+    text = html.unescape(value.strip())
     if not text.startswith("$2"):
         return None
+    # Strip exactly one trailing "$" terminator; a body that itself ends
+    # in "$" therefore shows as "$$" and must keep its final digit.
     body = text[2:-1] if text.endswith("$") and len(text) > 3 else text[2:]
     if not body or len(body) % 5:
         return None
