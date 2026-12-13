@@ -2,6 +2,7 @@
 
 Modes:
     (default)      launch the desktop interface
+    --tk           launch the Tkinter interface (Winlator-friendly, no Qt)
     --version      print the version and exit
     --self-test    run headless module self-checks and exit with a status code
     --gui-smoke    construct the main window without showing it (CI use)
@@ -156,8 +157,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     parser.add_argument("--self-test", action="store_true", help="run headless self-checks")
     parser.add_argument("--gui-smoke", action="store_true", help="construct the GUI headlessly")
+    parser.add_argument(
+        "--tk", action="store_true",
+        help="launch the Tkinter interface (Winlator-friendly, no PySide6/Qt)",
+    )
     args = parser.parse_args(argv)
 
+    if args.tk:
+        try:
+            from .interface_tk import run_tk
+        except ImportError as exc:
+            _emit(f"{APP_NAME} Tkinter interface could not start: {exc}")
+            return 2
+        except Exception as exc:  # noqa: BLE001 - e.g. no display available
+            _emit(f"{APP_NAME} Tkinter interface could not initialise: {exc}")
+            return 2
+        return run_tk()
     if args.version:
         return _print_version()
     if args.self_test:
@@ -167,13 +182,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from .interface import create_application
-    except ImportError as exc:
-        _emit(f"{APP_NAME} could not start because a dependency is missing: {exc}")
-        _emit("Install the dependencies with: pip install -r requirements.txt")
-        return 2
-    except Exception as exc:  # noqa: BLE001 - e.g. missing Qt platform plugin
-        _emit(f"{APP_NAME} could not initialise the interface: {exc}")
-        return 2
+    except Exception as exc:  # noqa: BLE001 - Qt DLL/plugin unavailable (e.g. Winlator)
+        _emit(f"Qt interface unavailable ({exc}); falling back to Tkinter.")
+        try:
+            from .interface_tk import run_tk
+        except Exception as tk_exc:  # noqa: BLE001
+            _emit(f"{APP_NAME} could not start: Qt failed ({exc}); Tkinter failed ({tk_exc})")
+            return 2
+        return run_tk()
 
     app, window = create_application(sys.argv)
     window.show()
