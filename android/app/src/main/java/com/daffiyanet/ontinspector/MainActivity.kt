@@ -1,5 +1,6 @@
 package com.daffiyanet.ontinspector
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -100,6 +101,23 @@ private val NAV = listOf(
     "Network Diagnostics", "Access Recovery", "Application Settings", "About"
 )
 
+private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
+private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
+private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
+
+@Composable
+fun DevContact() {
+    val context = LocalContext.current
+    Text(DEV_CONTACT, color = InkDim, fontSize = 13.sp)
+    GhostButton("Chat WhatsApp Dev") {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DEV_WHATSAPP_URL)))
+        } catch (e: Exception) {
+            // No browser/WhatsApp handler: contact text above stays visible.
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,6 +165,7 @@ fun InspectorApp() {
     }
     var page by remember { mutableStateOf(0) }
     var host by remember { mutableStateOf("192.168.100.1") }
+    var routerType by remember { mutableStateOf("Huawei") }
     var connected by remember { mutableStateOf(false) }
     var deviceSummary by remember { mutableStateOf("Not connected") }
     val log = remember { mutableStateListOf("Application started.", "No device connected.") }
@@ -249,12 +268,12 @@ fun InspectorApp() {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 when (page) {
-                    0 -> DashboardPage(host, { host = it }, connected, deviceSummary, log) { page = it }
-                    1 -> TelnetPage(host, { host = it }, session,
+                    0 -> DashboardPage(host, { host = it }, routerType, { routerType = it }, connected, deviceSummary, log) { page = it }
+                    1 -> TelnetPage(host, { host = it }, routerType, { routerType = it }, session,
                         onState = { c, s -> connected = c; if (s.isNotEmpty()) deviceSummary = s },
                         log = { log.add(it) })
                     2 -> DeviceInfoPage(host, connected, session, deviceSummary)
-                    3 -> ConfigPage()
+                    3 -> ConfigPage(routerType) { routerType = it }
                     4 -> HashPage()
                     5 -> BackupPage()
                     6 -> DiagnosticsPage(host, { host = it })
@@ -346,6 +365,7 @@ fun LoginScreen(accounts: AccountStore, onSignedIn: (String) -> Unit) {
                 mode = if (mode == "login") "register" else "login"
                 error = ""; info = ""; password = ""; confirm = ""
             }
+            DevContact()
         }
     }
 }
@@ -451,7 +471,9 @@ fun PageTitle(title: String, subtitle: String) {
 
 @Composable
 fun DashboardPage(
-    host: String, onHost: (String) -> Unit, connected: Boolean,
+    host: String, onHost: (String) -> Unit,
+    routerType: String, onRouterType: (String) -> Unit,
+    connected: Boolean,
     deviceSummary: String, log: List<String>, go: (Int) -> Unit
 ) {
     var output by remember { mutableStateOf("") }
@@ -484,6 +506,18 @@ fun DashboardPage(
     }
     PanelCard("Quick detect") {
         Field(host, onHost, "IP / host ONT")
+        Text("Type router", color = InkDim, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ROUTER_TYPES.forEach { type ->
+                if (type == routerType) PrimaryButton(type) { onRouterType(type) }
+                else GhostButton(type) { onRouterType(type) }
+            }
+        }
+        Text(
+            "Type router dipakai bersama untuk katalog perintah Telnet " +
+                "dan petunjuk merek pembaca config.",
+            color = InkDim, fontSize = 12.sp
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PrimaryButton("DETEKSI PERANGKAT", !busy) {
                 busy = true; output = "Memeriksa..."
@@ -519,7 +553,9 @@ private fun detectText(host: String): String {
 
 @Composable
 fun TelnetPage(
-    host: String, onHost: (String) -> Unit, session: TelnetSession,
+    host: String, onHost: (String) -> Unit,
+    routerType: String, onRouterType: (String) -> Unit,
+    session: TelnetSession,
     onState: (Boolean, String) -> Unit, log: (String) -> Unit
 ) {
     var port by remember { mutableStateOf("23") }
@@ -529,7 +565,6 @@ fun TelnetPage(
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var loggedIn by remember { mutableStateOf(false) }
-    var brand by remember { mutableStateOf("Huawei") }
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
     val paramValues = remember { mutableMapOf<String, String>() }
     val scope = rememberCoroutineScope()
@@ -635,13 +670,13 @@ fun TelnetPage(
             Text("Merek modem", color = InkDim, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CommandCatalog.brands.forEach { b ->
-                    if (b == brand) PrimaryButton(b, !busy) { brand = b }
-                    else GhostButton(b, !busy) { brand = b }
+                    if (b == routerType) PrimaryButton(b, !busy) { onRouterType(b) }
+                    else GhostButton(b, !busy) { onRouterType(b) }
                 }
             }
             PrimaryButton("SIMPAN PERMANEN", !busy) {
-                sendCatalog(CommandCatalog.saveCommand(brand), true,
-                    "Simpan permanen konfigurasi $brand.")
+                sendCatalog(CommandCatalog.saveCommand(routerType), true,
+                    "Simpan permanen konfigurasi $routerType.")
             }
             Text(
                 "Tombol mengirim perintah ke sesi login ini. Perintah bertanda template " +
@@ -650,7 +685,7 @@ fun TelnetPage(
                 color = Warn, fontSize = 12.sp
             )
             var currentGroup = ""
-            CommandCatalog.commandsFor(brand).forEach { cmd: CatalogCommand ->
+            CommandCatalog.commandsFor(routerType).forEach { cmd: CatalogCommand ->
                 if (cmd.group != currentGroup) {
                     currentGroup = cmd.group
                     Text(currentGroup, color = Cyan, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -713,8 +748,11 @@ fun DeviceInfoPage(host: String, connected: Boolean, session: TelnetSession, sum
 }
 
 @Composable
-fun ConfigPage() {
-    var brand by remember { mutableStateOf("auto") }
+fun ConfigPage(routerType: String, onRouterType: (String) -> Unit) {
+    val brand = when (routerType) {
+        "Huawei" -> "huawei"; "ZTE" -> "zte"; "FiberHome" -> "fiberhome"
+        else -> "auto"
+    }
     var fileName by remember { mutableStateOf("") }
     var fileBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pasted by remember { mutableStateOf("") }
@@ -739,10 +777,10 @@ fun ConfigPage() {
             "Semua isi terbaca apa adanya, tanpa disembunyikan.")
     PanelCard("Pilih merek router") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("auto" to "Otomatis", "huawei" to "Huawei",
-                   "zte" to "ZTE", "fiberhome" to "FiberHome").forEach { (value, label) ->
-                if (brand == value) PrimaryButton(label) { brand = value }
-                else GhostButton(label) { brand = value }
+            listOf("Umum" to "Otomatis/Umum", "Huawei" to "Huawei",
+                   "ZTE" to "ZTE", "FiberHome" to "FiberHome").forEach { (value, label) ->
+                if (routerType == value) PrimaryButton(label) { onRouterType(value) }
+                else GhostButton(label) { onRouterType(value) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -881,6 +919,7 @@ fun SettingsPage(host: String, onHost: (String) -> Unit) {
                 "disimpan. Tema: gelap navy, sama dengan edisi desktop.",
             color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
         )
+        DevContact()
     }
 }
 

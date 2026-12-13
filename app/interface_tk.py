@@ -26,11 +26,12 @@ import re
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
-from . import APP_NAME, APP_PUBLISHER, APP_SLUG, __version__
+from . import APP_NAME, APP_PUBLISHER, APP_SLUG, DEV_CONTACT, DEV_WHATSAPP_URL, __version__
 from .accounts import AccountError, AccountStore
 from .backup_manager import BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
@@ -304,6 +305,11 @@ class MainWindowTk(tk.Tk):
 
         self.accounts = AccountStore()
         self.current_user: str | None = None
+        # Shared Dashboard/Telnet/Config state: IP/host + router type.
+        self.var_host = tk.StringVar(value=str(self.settings.values["host"]))
+        self.var_router_type = tk.StringVar(value="Huawei")
+        self.var_router_type.trace_add(
+            "write", lambda *_a: self._on_router_type_changed())
         self._login_frame: tk.Frame | None = None
         self._build_layout()
         self._show_login()
@@ -445,6 +451,10 @@ class MainWindowTk(tk.Tk):
         self.after(80, self._poll_jobs)
 
 
+    def _on_router_type_changed(self) -> None:
+        if getattr(self, "catalog_inner", None) is not None:
+            self._rebuild_catalog()
+
     # ---------------------------------------------------------- app login
     def _show_login(self) -> None:
         """Full-window login / register gate shown before the main menu."""
@@ -518,6 +528,15 @@ class MainWindowTk(tk.Tk):
             relief="flat", pady=6, font=("Segoe UI", 9, "bold"),
             cursor="hand2")
         self._login_toggle.pack(fill="x")
+        tk.Label(card, text=DEV_CONTACT, bg=PALETTE["panel"],
+                 fg=PALETTE["text_dim"], font=("Segoe UI", 9),
+                 anchor="center").pack(fill="x", pady=(14, 4))
+        tk.Button(card, text="Chat WhatsApp Dev",
+                  command=lambda: webbrowser.open(DEV_WHATSAPP_URL),
+                  bg=PALETTE["panel_alt"], fg=PALETTE["accent_cyan"],
+                  activebackground=PALETTE["panel"],
+                  activeforeground=PALETTE["text"], relief="flat", pady=6,
+                  font=("Segoe UI", 9, "bold"), cursor="hand2").pack(fill="x")
         self._login_user.focus_set()
 
     def _login_toggle_mode(self) -> None:
@@ -614,6 +633,18 @@ class MainWindowTk(tk.Tk):
                              anchor="w", wraplength=200, justify="left")
             value.pack(fill="x", pady=(6, 0))
             self.dash_cards[title] = value
+        target = tk.Frame(page, bg=PALETTE["panel"], highlightthickness=1,
+                          highlightbackground=PALETTE["border"], padx=14, pady=12)
+        target.pack(fill="x", padx=12, pady=(10, 0))
+        _label(target, "IP / host ONT", dim=True).grid(row=0, column=0, sticky="w", pady=3)
+        _entry(target, self.var_host, width=28).grid(row=0, column=1, sticky="w", padx=10, pady=3)
+        _label(target, "Type router", dim=True).grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Combobox(target, textvariable=self.var_router_type, state="readonly",
+                     width=16, values=list(BRANDS)).grid(
+                         row=1, column=1, sticky="w", padx=10, pady=3)
+        _label(target, "Type router dipakai bersama untuk katalog perintah "
+                       "Telnet dan petunjuk merek pembaca config.",
+               dim=True, size=9).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         _label(page, "Session log", bold=True).pack(anchor="w", padx=12, pady=(10, 0))
         self.dash_log = _text_box(page, height=12)
         return page
@@ -650,7 +681,6 @@ class MainWindowTk(tk.Tk):
         form = tk.Frame(page, bg=PALETTE["bg"])
         form.pack(fill="x", padx=12, pady=6)
         s = self.settings.values
-        self.var_host = tk.StringVar(value=str(s["host"]))
         self.var_port = tk.StringVar(value=str(s["port"]))
         self.var_timeout = tk.StringVar(value=str(s["timeout"]))
         self.var_user = tk.StringVar(value="")
@@ -692,11 +722,9 @@ class MainWindowTk(tk.Tk):
         brand_row = tk.Frame(self.catalog_frame, bg=PALETTE["panel"])
         brand_row.pack(fill="x", padx=10, pady=4)
         _label(brand_row, "Merek modem", dim=True).pack(side="left")
-        self.var_brand = tk.StringVar(value="Huawei")
-        brand_box = ttk.Combobox(brand_row, textvariable=self.var_brand,
+        brand_box = ttk.Combobox(brand_row, textvariable=self.var_router_type,
                                  values=list(BRANDS), state="readonly", width=16)
         brand_box.pack(side="left", padx=8)
-        brand_box.bind("<<ComboboxSelected>>", lambda _e: self._rebuild_catalog())
         _button(brand_row, "SIMPAN PERMANEN", self._catalog_save,
                 accent=True).pack(side="left", padx=4)
         _label(self.catalog_frame,
@@ -723,7 +751,7 @@ class MainWindowTk(tk.Tk):
     def _rebuild_catalog(self) -> None:
         for child in self.catalog_inner.winfo_children():
             child.destroy()
-        brand = self.var_brand.get()
+        brand = self.var_router_type.get()
         current_group = None
         for cmd in commands_for(brand):
             if cmd.group != current_group:
@@ -754,7 +782,7 @@ class MainWindowTk(tk.Tk):
         self._send_catalog_command(cmd.render(values), cmd.danger, cmd.note)
 
     def _catalog_save(self) -> None:
-        brand = self.var_brand.get()
+        brand = self.var_router_type.get()
         self._send_catalog_command(save_command(brand), True,
                                    f"Simpan permanen konfigurasi {brand}.")
 
@@ -952,9 +980,8 @@ class MainWindowTk(tk.Tk):
         buttons = tk.Frame(page, bg=PALETTE["bg"])
         buttons.pack(fill="x", padx=12, pady=6)
         _label(buttons, "Merek router", dim=True).pack(side="left", padx=3)
-        self.var_brand = tk.StringVar(value="Otomatis")
-        ttk.Combobox(buttons, textvariable=self.var_brand, state="readonly", width=12,
-                     values=["Otomatis", "Huawei", "ZTE", "FiberHome"]).pack(side="left", padx=3)
+        ttk.Combobox(buttons, textvariable=self.var_router_type, state="readonly", width=12,
+                     values=list(BRANDS)).pack(side="left", padx=3)
         _button(buttons, "Open config file...", self._config_open, accent=True).pack(side="left", padx=3)
         _button(buttons, "Analyze", self._config_analyze).pack(side="left", padx=3)
         _button(buttons, "Back up loaded file", self._config_backup).pack(side="left", padx=3)
@@ -985,8 +1012,8 @@ class MainWindowTk(tk.Tk):
             messagebox.showinfo(APP_NAME, "Open a configuration file first.")
             return
         payload, name = self.config_payload, self.config_name
-        brand = {"Otomatis": "auto", "Huawei": "huawei",
-                 "ZTE": "zte", "FiberHome": "fiberhome"}[self.var_brand.get()]
+        brand = {"Umum": "auto", "Otomatis": "auto", "Huawei": "huawei",
+                 "ZTE": "zte", "FiberHome": "fiberhome"}[self.var_router_type.get()]
 
         def work() -> str:
             document = read_config(payload, name=name, brand=brand)
@@ -1403,8 +1430,11 @@ f"\nCompare: {verdict} - {result.note}\n",
             "This Tkinter edition exists because PySide6/Qt6 does not load "
             "under Winlator. The Qt edition remains the desktop build."
         )
-        box = _text_box(page, height=24)
-        _set_text(box, text)
+        box = _text_box(page, height=22)
+        _set_text(box, text + "\n\n" + DEV_CONTACT)
+        _button(page, "Chat WhatsApp Dev",
+                lambda: webbrowser.open(DEV_WHATSAPP_URL)).pack(
+                    anchor="w", padx=12, pady=6)
         return page
 
 

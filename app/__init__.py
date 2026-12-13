@@ -16,5 +16,8 @@ __version__ = "1.5.0"
 APP_NAME = "Universal ONT Inspector Pro"
 APP_SLUG = "HuaweiONTInspectorPro"
 APP_PUBLISHER = "DAFFIYANET"
+DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
+DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 
-__all__ = ["__version__", "APP_NAME", "APP_SLUG", "APP_PUBLISHER"]
+__all__ = ["__version__", "APP_NAME", "APP_SLUG", "APP_PUBLISHER",
+           "DEV_CONTACT", "DEV_WHATSAPP_URL"]

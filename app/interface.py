@@ -18,8 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME, APP_PUBLISHER, __version__
+from . import APP_NAME, APP_PUBLISHER, DEV_CONTACT, DEV_WHATSAPP_URL, __version__
 from .accounts import AccountError, AccountStore
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
@@ -291,6 +291,25 @@ class DashboardPage(Page):
             grid.addWidget(card, index // 3, index % 3)
         self.body.addLayout(grid)
 
+        target = QFrame()
+        target.setObjectName("Card")
+        target_form = QFormLayout(target)
+        target_form.setContentsMargins(14, 12, 14, 12)
+        self.host_edit = QLineEdit(str(window.settings.values["host"]))
+        self.host_edit.textChanged.connect(self._on_host_changed)
+        target_form.addRow("IP / host ONT", self.host_edit)
+        self.router_type_combo = QComboBox()
+        self.router_type_combo.addItems(list(BRANDS))
+        self.router_type_combo.setCurrentText(window.router_type)
+        self.router_type_combo.currentTextChanged.connect(window.set_router_type)
+        target_form.addRow("Type router", self.router_type_combo)
+        hint = QLabel("Type router dipakai bersama untuk katalog perintah "
+                      "Telnet dan petunjuk merek pembaca config.")
+        hint.setWordWrap(True)
+        hint.setObjectName("PageSubtitle")
+        target_form.addRow(hint)
+        self.body.addWidget(target)
+
         notice = QFrame()
         notice.setObjectName("Card")
         notice_layout = QVBoxLayout(notice)
@@ -317,6 +336,11 @@ class DashboardPage(Page):
         self.body.addWidget(refresh, 0, Qt.AlignLeft)
         self.body.addStretch(1)
         self.refresh()
+
+    def _on_host_changed(self, text: str) -> None:
+        telnet = getattr(self.window, "telnet_page", None)
+        if telnet is not None and telnet.host.text() != text:
+            telnet.host.setText(text)
 
     def refresh(self) -> None:
         state = self.window
@@ -430,7 +454,8 @@ class TelnetPage(Page):
         brand_row.addWidget(QLabel("Merek modem"))
         self.brand_combo = QComboBox()
         self.brand_combo.addItems(list(BRANDS))
-        self.brand_combo.currentTextChanged.connect(lambda _t: self._rebuild_catalog())
+        self.brand_combo.setCurrentText(window.router_type)
+        self.brand_combo.currentTextChanged.connect(window.set_router_type)
         brand_row.addWidget(self.brand_combo)
         save_btn = QPushButton("SIMPAN PERMANEN")
         save_btn.setObjectName("Primary")
@@ -744,6 +769,9 @@ class ConfigPage(Page):
         self.brand.addItem("Huawei", "huawei")
         self.brand.addItem("ZTE", "zte")
         self.brand.addItem("FiberHome", "fiberhome")
+        self.brand.setCurrentIndex(
+            {"Huawei": 1, "ZTE": 2, "FiberHome": 3}.get(window.router_type, 0))
+        self.brand.currentIndexChanged.connect(self._on_brand_changed)
         path_row.addWidget(QLabel("Merek router"))
         path_row.addWidget(self.brand)
         path_row.addWidget(QLabel("Configuration path"))
@@ -784,6 +812,11 @@ class ConfigPage(Page):
         self.body.addWidget(self.accounts, 1)
 
         self.body.addWidget(QLabel(describe_backup_requirement()))
+
+    def _on_brand_changed(self, _index: int) -> None:
+        self.window.set_router_type(
+            {"auto": "Umum", "huawei": "Huawei", "zte": "ZTE",
+             "fiberhome": "FiberHome"}.get(self.brand.currentData() or "auto", "Umum"))
 
     # ------------------------------------------------------------- behaviour
     def _append(self, text: str) -> None:
@@ -1511,9 +1544,14 @@ class AboutPage(Page):
             <h3>Reporting results honestly</h3>
             <p>Test status vocabulary: PASSED, FAILED, NOT TESTED, PENDING. Unobserved device
             fields are shown as NOT AVAILABLE rather than guessed.</p>
+            <p>{DEV_CONTACT}</p>
             """
         )
         self.body.addWidget(text, 1)
+        wa = QPushButton("Chat WhatsApp Dev")
+        wa.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(DEV_WHATSAPP_URL)))
+        self.body.addWidget(wa, 0, Qt.AlignLeft)
 
 
 def _prompt_text(parent: QWidget, title: str, label: str) -> tuple[str, bool]:
@@ -1579,6 +1617,13 @@ class LoginDialog(QDialog):
         self.toggle_button = QPushButton("Belum punya akun? DAFTAR")
         self.toggle_button.clicked.connect(self._toggle_mode)
         layout.addWidget(self.toggle_button)
+        contact = QLabel(DEV_CONTACT)
+        contact.setWordWrap(True)
+        layout.addWidget(contact)
+        wa = QPushButton("Chat WhatsApp Dev")
+        wa.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(DEV_WHATSAPP_URL)))
+        layout.addWidget(wa)
         self.password_edit.returnPressed.connect(self._submit)
         self.confirm_edit.returnPressed.connect(self._submit)
         self.username_edit.setFocus()
@@ -1644,6 +1689,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self.settings = Settings()
+        self.router_type = "Huawei"
+        self._syncing_router_type = False
         self.accounts = AccountStore()
         self.current_user: str | None = None
         self.backups = BackupManager()
@@ -1727,6 +1774,28 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage(f"{APP_NAME} {__version__} — ready")
         self.nav.setCurrentRow(0)
+
+    def set_router_type(self, router_type: str) -> None:
+        """Shared Dashboard/Telnet catalog/config-reader router type."""
+        if router_type not in BRANDS or self._syncing_router_type:
+            return
+        self.router_type = router_type
+        self._syncing_router_type = True
+        try:
+            dashboard = getattr(self, "dashboard", None)
+            if dashboard is not None:
+                dashboard.router_type_combo.setCurrentText(router_type)
+            telnet = getattr(self, "telnet_page", None)
+            if telnet is not None:
+                if telnet.brand_combo.currentText() != router_type:
+                    telnet.brand_combo.setCurrentText(router_type)
+                telnet._rebuild_catalog()
+            config = getattr(self, "config_page", None)
+            if config is not None:
+                config.brand.setCurrentIndex(
+                    {"Huawei": 1, "ZTE": 2, "FiberHome": 3}.get(router_type, 0))
+        finally:
+            self._syncing_router_type = False
 
     # ------------------------------------------------------------- app login
     def set_current_user(self, user: str | None) -> None:
