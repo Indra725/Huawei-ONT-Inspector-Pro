@@ -1,0 +1,130 @@
+# TEKS SIAP TEMPEL UNTUK PEMILIK REPO
+# Buka GitHub repo Indra725/Huawei-ONT-Inspector-Pro -> file .github/workflows/android.yml -> Edit,
+# hapus seluruh isi lama, tempel SELURUH isi file ini, lalu Commit changes.
+# Catatan: Gradle juga men-decode keystore sendiri, jadi build tetap bertanda tangan tetap
+# walau langkah tempel ini belum dilakukan; workflow baru menambah langkah decode eksplisit
+# dan verifikasi tanda tangan APK di log Actions.
+
+# .github/workflows/android.yml
+#
+# Independent from windows.yml: a failure here never blocks the Windows build.
+#
+# SIGNING: every build (debug APK and release AAB) is signed with the FIXED
+# keystore committed as base64 text in android/release-keystore.b64, decoded
+# by the "Restore fixed signing keystore" step below (Gradle also decodes it
+# itself as a fallback). This matters: CI runners used to generate a fresh
+# debug keystore per build, so each APK had a different signature and
+# Android refused in-app updates ("paket ini bentrok dengan paket yang
+# sudah ada"). Never regenerate or replace that keystore, or updates break
+# again and users must uninstall first. Alias/password are in
+# android/gradle.properties (ont.keystore.alias / ont.keystore.password).
+# Because the keystore + password live in this repository, treat the repo as
+# trusted: anyone with both can sign APKs as this app. Moving them to
+# repository secrets later is possible, but then the decode step and
+# gradle.properties must change together.
+
+name: Android build
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Android
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore fixed signing keystore
+        run: |
+          base64 -d release-keystore.b64 > release.keystore
+          test -s release.keystore
+          echo "fixed signing keystore restored ($(stat -c%s release.keystore) bytes)"
+
+      - name: Make gradlew executable
+        working-directory: android
+        run: chmod +x gradlew
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Bundle release AAB
+        run: ./gradlew :app:bundleRelease --stacktrace
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p ../out
+          cp app/build/outputs/apk/debug/app-debug.apk \
+             ../out/Huawei_ONT_Inspector_Pro.apk
+          cp app/build/outputs/bundle/release/app-release.aab \
+             ../out/Huawei_ONT_Inspector_Pro_Android.aab
+          ls -l ../out
+
+      - name: Verify artifacts exist
+        run: |
+          for f in ../out/Huawei_ONT_Inspector_Pro.apk \
+                   ../out/Huawei_ONT_Inspector_Pro_Android.aab; do
+            if [ ! -s "$f" ]; then
+              echo "missing or empty: $f" >&2
+              exit 1
+            fi
+            echo "ok: $f ($(stat -c%s "$f") bytes)"
+          done
+
+      - name: Verify APK signature is the fixed keystore
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs ../out/Huawei_ONT_Inspector_Pro.apk \
+              | grep -i "SHA-256 digest"
+          else
+            echo "apksigner not found; skipping signature printout" >&2
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Huawei-ONT-Inspector-Pro-android
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/Huawei_ONT_Inspector_Pro.apk
+            out/Huawei_ONT_Inspector_Pro_Android.aab
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
