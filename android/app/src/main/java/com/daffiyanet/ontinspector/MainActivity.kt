@@ -36,6 +36,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +83,7 @@ import com.daffiyanet.ontinspector.core.CatalogCommand
 import com.daffiyanet.ontinspector.core.CommandCatalog
 import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.LanDevices
+import com.daffiyanet.ontinspector.core.Updater
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -108,6 +110,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
+private const val APP_VERSION = "1.7.0"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
@@ -190,6 +193,16 @@ fun InspectorApp() {
         }
         return
     }
+    var updateInfo by remember { mutableStateOf<Updater.UpdateInfo?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            val info = withContext(Dispatchers.IO) { Updater.checkUpdate(context) }
+            if (info.updateAvailable) updateInfo = info
+        } catch (e: Exception) {
+            // Tanpa internet / GitHub tidak terjangkau: diam saja saat start.
+        }
+    }
     var page by remember { mutableStateOf(0) }
     var host by remember { mutableStateOf("192.168.100.1") }
     var routerType by remember { mutableStateOf("Huawei") }
@@ -199,6 +212,11 @@ fun InspectorApp() {
     val session = remember { TelnetSession() }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    val pendingUpdate = updateInfo
+    if (pendingUpdate != null && !updateDismissed) {
+        UpdateDialog(pendingUpdate) { updateDismissed = true }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -214,7 +232,7 @@ fun InspectorApp() {
                         Column {
                             Text("Universal ONT", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Text("Inspector Pro", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text("v1.5.0  •  DaffiyaNet", color = InkDim, fontSize = 13.sp)
+                            Text("v$APP_VERSION  •  DaffiyaNet", color = InkDim, fontSize = 13.sp)
                         }
                     }
                     Spacer(Modifier.height(18.dp))
@@ -290,7 +308,7 @@ fun InspectorApp() {
                     Modifier.fillMaxWidth().background(BgAlt).padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        "${NAV[page]}  -  Universal ONT Inspector Pro 1.5.0",
+                        "${NAV[page]}  -  Universal ONT Inspector Pro $APP_VERSION",
                         color = InkDim, fontSize = 12.sp
                     )
                 }
@@ -347,7 +365,7 @@ fun LoginScreen(accounts: AccountStore, onSignedIn: (String, String) -> Unit) {
             Column {
                 Text("Universal ONT", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Text("Inspector Pro", color = Cyan, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("v1.5.0  \u2022  DaffiyaNet", color = InkDim, fontSize = 13.sp)
+                Text("v$APP_VERSION  \u2022  DaffiyaNet", color = InkDim, fontSize = 13.sp)
             }
         }
         PageTitle(
@@ -1053,6 +1071,7 @@ fun SettingsPage(
         )
         DevContact()
     }
+    UpdateCard()
     DeviceManagerCard(accounts, currentUser, currentSessionId, onLoggedOut)
 }
 
@@ -1171,7 +1190,7 @@ fun DeviceManagerCard(
 @Composable
 fun AboutPage() {
     PageTitle("About", "Universal ONT Inspector Pro")
-    PanelCard("Universal ONT Inspector Pro v1.5.0") {
+    PanelCard("Universal ONT Inspector Pro v$APP_VERSION") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Logo(Modifier.size(64.dp))
             Spacer(Modifier.width(16.dp))
@@ -1188,5 +1207,158 @@ fun AboutPage() {
                 "mengautentikasi perangkat; gunakan hanya di jaringan LAN sendiri.",
             color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
         )
+        DevContact()
     }
+    UpdateCard()
+}
+
+
+/** Cek update manual + download APK + buka installer Android. */
+@Composable
+fun UpdateCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember {
+        mutableStateOf("Versi terinstall: v" + Updater.installedVersion(context))
+    }
+    var info by remember { mutableStateOf<Updater.UpdateInfo?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(-1) }
+
+    fun downloadAndInstall(update: Updater.UpdateInfo) {
+        if (!Updater.canInstallPackages(context)) {
+            status = "Izinkan dulu \"Install aplikasi tidak dikenal\" untuk " +
+                "aplikasi ini, lalu tekan DOWNLOAD & PERBARUI lagi."
+            try { Updater.openInstallPermissionSettings(context) } catch (e: Exception) { }
+            return
+        }
+        busy = true
+        progress = 0
+        status = "Mengunduh ${update.assetName}..."
+        scope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    Updater.downloadApk(context, update) { percent ->
+                        scope.launch { progress = percent }
+                    }
+                }
+                status = "Download selesai. Tekan Install pada installer Android " +
+                    "untuk memperbarui (Android mewajibkan konfirmasi pengguna)."
+                Updater.openInstaller(context, apk)
+            } catch (e: Exception) {
+                status = "Download gagal: ${e.message}"
+            }
+            busy = false
+            progress = -1
+        }
+    }
+
+    PanelCard("Pembaruan Aplikasi") {
+        Text(status, color = InkDim, fontSize = 14.sp, lineHeight = 21.sp)
+        if (progress >= 0) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = Cyan, trackColor = PanelAlt
+            )
+            Text("Download: $progress%", color = Cyan, fontSize = 13.sp)
+        }
+        GhostButton("CEK UPDATE", enabled = !busy) {
+            busy = true
+            status = "Memeriksa GitHub Release terbaru..."
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        Updater.checkUpdate(context)
+                    }
+                    info = result
+                    status = if (result.updateAvailable)
+                        "Versi baru tersedia: v${result.latestVersion} " +
+                            "(terinstall v${result.currentVersion})."
+                    else
+                        "Sudah versi terbaru: v${result.currentVersion}."
+                } catch (e: Exception) {
+                    status = "Cek update gagal: ${e.message}"
+                }
+                busy = false
+            }
+        }
+        val update = info
+        if (update != null && update.updateAvailable) {
+            PrimaryButton("DOWNLOAD & PERBARUI", enabled = !busy) {
+                downloadAndInstall(update)
+            }
+        }
+    }
+}
+
+/** Pemberitahuan versi baru saat aplikasi dibuka. */
+@Composable
+fun UpdateDialog(info: Updater.UpdateInfo, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(-1) }
+    var status by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = { Text("Versi baru tersedia", color = Ink, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Universal ONT Inspector Pro v${info.latestVersion} sudah rilis " +
+                        "(terinstall v${info.currentVersion}). Download langsung " +
+                        "dari aplikasi, tanpa membuka GitHub.",
+                    color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
+                )
+                if (progress >= 0) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Cyan, trackColor = PanelAlt
+                    )
+                    Text("Download: $progress%", color = Cyan, fontSize = 13.sp)
+                }
+                if (status.isNotEmpty())
+                    Text(status, color = Warn, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    if (!Updater.canInstallPackages(context)) {
+                        status = "Izinkan dulu \"Install aplikasi tidak dikenal\" " +
+                            "untuk aplikasi ini, lalu tekan lagi."
+                        try {
+                            Updater.openInstallPermissionSettings(context)
+                        } catch (e: Exception) { }
+                    } else {
+                        busy = true
+                        progress = 0
+                        scope.launch {
+                            try {
+                                val apk = withContext(Dispatchers.IO) {
+                                    Updater.downloadApk(context, info) { percent ->
+                                        scope.launch { progress = percent }
+                                    }
+                                }
+                                status = "Download selesai, installer dibuka. " +
+                                    "Tekan Install untuk memperbarui."
+                                Updater.openInstaller(context, apk)
+                            } catch (e: Exception) {
+                                status = "Download gagal: ${e.message}"
+                            }
+                            busy = false
+                            progress = -1
+                        }
+                    }
+                }
+            ) { Text("DOWNLOAD & PERBARUI", color = Cyan, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("NANTI", color = InkDim) }
+        }
+    )
 }

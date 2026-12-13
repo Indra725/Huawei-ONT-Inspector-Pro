@@ -9,6 +9,7 @@ import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.LanDevices
 import com.daffiyanet.ontinspector.core.TelnetCodec
+import com.daffiyanet.ontinspector.core.Updater
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -265,5 +266,15 @@ class CoreTest {
             "192.168.1.1"
         )
         assertTrue("ONLINE" in rendered && "router" in rendered)
+    }
+
+    @Test
+    fun updaterVersionCompare() {
+        assertEquals(listOf(1, 6, 2), Updater.parseVersion("v1.6.2"))
+        assertTrue(Updater.isNewer("1.6.2", "1.6.1"))
+        assertTrue(Updater.isNewer("v1.7.0", "1.6.9"))
+        assertTrue(!Updater.isNewer("1.6.2", "1.6.2"))
+        assertTrue(!Updater.isNewer("1.6.1", "1.6.2"))
+        assertTrue(!Updater.isNewer("1.6", "1.6.0"))
     }
 }

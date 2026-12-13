@@ -57,6 +57,7 @@ from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
 from .lan_devices import render_devices, scan_lan
+from .updater import check_update
 from .config_analyzer import (
     CONFIG_PATH,
     TARGET_SECTION,
@@ -1617,6 +1618,24 @@ class SettingsPage(Page):
         info.setObjectName("PageSubtitle")
         self.body.addWidget(info)
 
+        upd_title = QLabel("Pembaruan Aplikasi")
+        self.body.addWidget(upd_title)
+        self.update_status = QLabel(f"Versi terinstall: v{__version__}")
+        self.update_status.setWordWrap(True)
+        self.body.addWidget(self.update_status)
+        upd_row = QHBoxLayout()
+        cek = QPushButton("CEK UPDATE")
+        cek.clicked.connect(self._check_update)
+        upd_row.addWidget(cek)
+        self.update_download = QPushButton("DOWNLOAD EXE BARU")
+        self.update_download.setVisible(False)
+        self._update_url = ""
+        self.update_download.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(self._update_url)))
+        upd_row.addWidget(self.update_download)
+        upd_row.addStretch(1)
+        self.body.addLayout(upd_row)
+
         dm_title = QLabel("Device Manager (sesi login lokal)")
         self.body.addWidget(dm_title)
         self.dm_text = QTextEdit()
@@ -1648,6 +1667,26 @@ class SettingsPage(Page):
         dm_save.clicked.connect(self._dm_save_config)
         self.body.addWidget(dm_save, 0, Qt.AlignLeft)
         self.body.addStretch(1)
+
+    def _check_update(self) -> None:
+        self.update_status.setText("Memeriksa GitHub Release terbaru...")
+
+        def done(info) -> None:
+            if info.update_available:
+                self._update_url = info.asset_url or info.release_url
+                self.update_status.setText(
+                    f"Versi baru tersedia: v{info.latest_version} "
+                    f"(terinstall v{info.current_version}). "
+                    f"Download: {self._update_url}")
+                self.update_download.setVisible(True)
+            else:
+                self.update_status.setText(
+                    f"Sudah versi terbaru: v{info.current_version}.")
+
+        self.window.run_task(
+            lambda: check_update(__version__, ".exe"), done,
+            lambda message: self.update_status.setText(
+                f"Cek update gagal: {message}"))
 
     def refresh_device_manager(self) -> None:
         import datetime
@@ -1774,6 +1813,32 @@ class AboutPage(Page):
         wa.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl(DEV_WHATSAPP_URL)))
         self.body.addWidget(wa, 0, Qt.AlignLeft)
+        self.about_update_status = QLabel(f"Versi terinstall: v{__version__}")
+        self.about_update_status.setWordWrap(True)
+        self.body.addWidget(self.about_update_status)
+        cek = QPushButton("CEK UPDATE")
+        cek.clicked.connect(self._check_update)
+        self.body.addWidget(cek, 0, Qt.AlignLeft)
+
+    def _check_update(self) -> None:
+        self.about_update_status.setText(
+            "Memeriksa GitHub Release terbaru...")
+
+        def done(info) -> None:
+            if info.update_available:
+                url = info.asset_url or info.release_url
+                self.about_update_status.setText(
+                    f"Versi baru tersedia: v{info.latest_version} "
+                    f"(terinstall v{info.current_version}). Download: {url}")
+                QDesktopServices.openUrl(QUrl(url))
+            else:
+                self.about_update_status.setText(
+                    f"Sudah versi terbaru: v{info.current_version}.")
+
+        self.window.run_task(
+            lambda: check_update(__version__, ".exe"), done,
+            lambda message: self.about_update_status.setText(
+                f"Cek update gagal: {message}"))
 
 
 def _prompt_text(parent: QWidget, title: str, label: str) -> tuple[str, bool]:

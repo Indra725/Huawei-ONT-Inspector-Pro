@@ -12,8 +12,8 @@ android {
         applicationId = "com.daffiyanet.ontinspector"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.5.0"
+        versionCode = 4
+        versionName = "1.7.0"
     }
 
     buildTypes {

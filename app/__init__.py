@@ -12,7 +12,7 @@ Security posture of this package:
 
 from __future__ import annotations
 
-__version__ = "1.5.0"
+__version__ = "1.7.0"
 APP_NAME = "Universal ONT Inspector Pro"
 APP_SLUG = "HuaweiONTInspectorPro"
 APP_PUBLISHER = "DAFFIYANET"

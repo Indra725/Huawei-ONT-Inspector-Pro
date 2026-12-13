@@ -52,6 +52,7 @@ from .telnet_manager import (
     probe_tcp,
 )
 from .theme import PALETTE
+from .updater import check_update
 
 NAV_ENTRIES = (
     "Dashboard",
@@ -1539,6 +1540,21 @@ f"\nCompare: {verdict} - {result.note}\n",
             anchor="w", padx=12)
         _label(page, f"Backup store: {self.backups.root}", dim=True, size=9).pack(
             anchor="w", padx=12)
+        _label(page, "Pembaruan Aplikasi", size=11).pack(
+            anchor="w", padx=12, pady=(14, 4))
+        self.update_status = tk.StringVar(
+            value=f"Versi terinstall: v{__version__}")
+        _label(page, "", dim=True).pack(anchor="w", padx=12)
+        tk.Label(page, textvariable=self.update_status, bg=PALETTE["bg"],
+                 fg=PALETTE["text_dim"], wraplength=640,
+                 justify="left").pack(anchor="w", padx=12)
+        upd_row = tk.Frame(page, bg=PALETTE["bg"])
+        upd_row.pack(fill="x", padx=12, pady=4)
+        _button(upd_row, "CEK UPDATE", self._check_update).pack(
+            side="left", padx=(0, 6))
+        self.update_download_btn = _button(
+            upd_row, "DOWNLOAD EXE BARU", self._open_update_download)
+        self._update_url = ""
         _label(page, "Device Manager (sesi login lokal)", size=11).pack(
             anchor="w", padx=12, pady=(14, 4))
         self.dm_box = _text_box(page, height=10)
@@ -1690,7 +1706,44 @@ f"\nCompare: {verdict} - {result.note}\n",
         _button(page, "Chat WhatsApp Dev",
                 lambda: webbrowser.open(DEV_WHATSAPP_URL)).pack(
                     anchor="w", padx=12, pady=6)
+        _button(page, "CEK UPDATE", self._check_update).pack(
+            anchor="w", padx=12, pady=6)
         return page
+
+    # -------------------------------------------------------------- update
+    def _check_update(self) -> None:
+        if hasattr(self, "update_status"):
+            self.update_status.set("Memeriksa GitHub Release terbaru...")
+
+        def done(info) -> None:
+            if info.update_available:
+                self._update_url = info.asset_url or info.release_url
+                message = (f"Versi baru tersedia: v{info.latest_version} "
+                           f"(terinstall v{info.current_version}).\n"
+                           f"Download: {self._update_url}")
+                if hasattr(self, "update_status"):
+                    self.update_status.set(message)
+                    self.update_download_btn.pack(side="left", padx=(0, 6))
+                if messagebox.askyesno(APP_NAME, message +
+                                       "\n\nBuka tautan download sekarang?"):
+                    webbrowser.open(self._update_url)
+            else:
+                message = f"Sudah versi terbaru: v{info.current_version}."
+                if hasattr(self, "update_status"):
+                    self.update_status.set(message)
+                messagebox.showinfo(APP_NAME, message)
+
+        def failed(message: str) -> None:
+            if hasattr(self, "update_status"):
+                self.update_status.set(f"Cek update gagal: {message}")
+            messagebox.showerror(APP_NAME, f"Cek update gagal: {message}")
+
+        self.run_async(lambda: check_update(__version__, ".exe"),
+                       done, failed)
+
+    def _open_update_download(self) -> None:
+        if getattr(self, "_update_url", ""):
+            webbrowser.open(self._update_url)
 
 
 def create_application_tk() -> MainWindowTk:
