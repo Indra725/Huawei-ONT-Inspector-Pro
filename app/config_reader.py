@@ -395,6 +395,11 @@ def credential_summary(text: str) -> str:
         add(section + " " + key, key,
             _credential_line(where, key, value, section + " " + key))
 
+    # FiberHome Web Admin forensics: UCI_NULL / hash / not-found verdict
+    # belongs in the Web Admin Info category, never a guessed password.
+    if re.search(r"x_fh_userinfo|usrconfig|fiberhome", text, re.IGNORECASE):
+        from .fiberhome_webadmin_forensics import analyze_text
+        grouped["Web Admin Info"] += analyze_text(text).render().splitlines()
     if not any(grouped.values()):
         return ""
     lines = ["=== Ringkasan Config (nilai asli di file -> hasil dekripsi) ==="]

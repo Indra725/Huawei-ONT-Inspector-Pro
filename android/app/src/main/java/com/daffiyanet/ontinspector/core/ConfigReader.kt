@@ -374,6 +374,24 @@ object ConfigReader {
             val where = if (section.isNotEmpty() && option != null) "[$section] " else ""
             add("$section $key", key, credLine(where, key, value, "$section $key"))
         }
+        // FiberHome Web Admin forensics (ringkas): UCI_NULL is a
+        // placeholder, never a guessed/empty password.
+        if (Regex("x_fh_userinfo|usrconfig|fiberhome", RegexOption.IGNORE_CASE)
+                .containsMatchIn(text)) {
+            val web = grouped.getValue("Web Admin Info")
+            web += "--- Web Admin Credential Analysis (forensik) ---"
+            val uciNull = Regex("UCI_NULL").containsMatchIn(text)
+            if (uciNull) {
+                web += "Status pemulihan: UCI_NULL"
+                web += "Kesimpulan: section akun Web Admin bernilai UCI_NULL " +
+                    "(placeholder, bukan password kosong). " +
+                    "NOT FOUND IN AVAILABLE BACKUP"
+            } else {
+                web += "Status pemulihan: lihat baris akun di atas; " +
+                    "hash yang tidak terdekripsi: HASH DETECTED \u2014 " +
+                    "ORIGINAL PASSWORD NOT RECOVERABLE"
+            }
+        }
         if (grouped.values.all { it.isEmpty() }) return ""
         val lines = mutableListOf(
             "=== Ringkasan Config (nilai asli di file -> hasil dekripsi) ===")
