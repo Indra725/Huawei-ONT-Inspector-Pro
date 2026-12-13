@@ -115,7 +115,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
-private const val APP_VERSION = "1.7.6"
+private const val APP_VERSION = "1.7.7"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")

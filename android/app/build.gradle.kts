@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -17,7 +19,7 @@ plugins {
 val releaseKeystoreB64 = rootProject.file("release-keystore.b64")
 val releaseKeystoreFile = rootProject.file("release.keystore")
 if (!releaseKeystoreFile.exists() && releaseKeystoreB64.exists()) {
-    val decoded = java.util.Base64.getMimeDecoder()
+    val decoded = Base64.getMimeDecoder()
         .decode(releaseKeystoreB64.readText())
     releaseKeystoreFile.writeBytes(decoded)
 }
@@ -42,8 +44,8 @@ android {
         applicationId = "com.daffiyanet.ontinspector"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.7.6"
+        versionCode = 11
+        versionName = "1.7.7"
     }
 
     signingConfigs {
