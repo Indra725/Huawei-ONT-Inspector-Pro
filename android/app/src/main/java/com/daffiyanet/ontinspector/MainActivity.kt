@@ -115,7 +115,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
-private const val APP_VERSION = "1.7.2"
+private const val APP_VERSION = "1.7.3"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
@@ -791,12 +791,12 @@ fun TelnetPage(
     }
     PageTitle("Telnet Manager", "Manual authorized login. Credentials are never stored or logged.")
     PanelCard("Connection") {
+        // Keempat kolom ditumpuk vertikal lebar penuh: susunan Port+Username
+        // dalam satu Row membuat keduanya hilang/terpotong di layar kecil.
         Field(host, onHost, "IP / host ONT")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Field(port, { port = it }, "Port", Modifier.weight(1f), number = true)
-            Field(username, { username = it }, "Username", Modifier.weight(2f))
-        }
-        Field(password, { password = it }, "Password", password = true)
+        Field(port, { port = it }, "Port", number = true)
+        Field(username, { username = it }, "Username")
+        Field(password, { password = it }, "Sandi", password = true)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PrimaryButton("CONNECT + LOGIN", !busy) {
                 busy = true; output = "Menghubungkan..."
