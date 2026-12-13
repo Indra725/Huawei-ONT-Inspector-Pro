@@ -6,39 +6,66 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.NetProbe
 import com.daffiyanet.ontinspector.core.TelnetSession
@@ -47,47 +74,169 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Palette identical to the desktop edition (app/theme.py).
+private val Bg = Color(0xFF0B1220)
+private val BgAlt = Color(0xFF111A2B)
+private val Panel = Color(0xFF141F33)
+private val PanelAlt = Color(0xFF1A2740)
+private val Border = Color(0xFF22314D)
+private val Ink = Color(0xFFE6EDF7)
+private val InkDim = Color(0xFF8FA3C0)
+private val Accent = Color(0xFF2F7BFF)
+private val Cyan = Color(0xFF22D3EE)
+private val OkGreen = Color(0xFF34D399)
+private val Warn = Color(0xFFFBBF24)
+private val LogBg = Color(0xFF070D17)
+
+private val NAV = listOf(
+    "Dashboard", "Telnet Manager", "Device Information",
+    "Configuration Inspector", "SHA-256 Analyzer", "Backup Manager",
+    "Network Diagnostics", "Access Recovery", "Application Settings", "About"
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                InspectorApp()
-            }
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Accent, onPrimary = Color.White,
+                    secondary = Cyan, background = Bg, onBackground = Ink,
+                    surface = Panel, onSurface = Ink,
+                    surfaceVariant = PanelAlt, onSurfaceVariant = InkDim,
+                    outline = Border
+                )
+            ) { InspectorApp() }
         }
+    }
+}
+
+@Composable
+fun Logo(modifier: Modifier = Modifier) {
+    Canvas(modifier.size(46.dp)) {
+        val w = size.width; val h = size.height
+        val top = Offset(w * 0.5f, h * 0.18f)
+        val left = Offset(w * 0.18f, h * 0.62f)
+        val right = Offset(w * 0.82f, h * 0.62f)
+        val bottom = Offset(w * 0.5f, h * 0.86f)
+        val nodes = listOf(top, left, right, bottom)
+        for (a in nodes) for (b in nodes) if (a != b)
+            drawLine(Accent, a, b, strokeWidth = 3f)
+        drawCircle(Cyan, w * 0.13f, top)
+        drawCircle(Accent, w * 0.13f, left)
+        drawCircle(Accent, w * 0.13f, right)
+        drawCircle(Ink, w * 0.10f, bottom)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InspectorApp() {
-    val tabs = listOf("Deteksi", "Telnet", "XML", "SHA-256", "Diagnostik")
-    var selected by remember { mutableStateOf(0) }
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("Huawei ONT Inspector Pro") }) }
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            TabRow(selectedTabIndex = selected) {
-                tabs.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selected == index,
-                        onClick = { selected = index },
-                        text = { Text(title) }
+    var page by remember { mutableStateOf(0) }
+    var host by remember { mutableStateOf("192.168.100.1") }
+    var connected by remember { mutableStateOf(false) }
+    var deviceSummary by remember { mutableStateOf("Not connected") }
+    val log = remember { mutableStateListOf("Application started.", "No device connected.") }
+    val session = remember { TelnetSession() }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier.width(300.dp),
+                drawerContainerColor = BgAlt
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Logo()
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Huawei ONT", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Inspector Pro", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("v1.1.0  •  DaffiyaNet", color = InkDim, fontSize = 13.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    NAV.forEachIndexed { i, title ->
+                        NavigationDrawerItem(
+                            label = { Text(title, fontWeight = if (page == i) FontWeight.Bold else FontWeight.Normal) },
+                            selected = page == i,
+                            onClick = { page = i; scope.launch { drawer.close() } },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = Accent,
+                                selectedTextColor = Color.White,
+                                unselectedContainerColor = Color.Transparent,
+                                unselectedTextColor = Ink
+                            )
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    StatusChip(connected)
+                }
+            }
+        }
+    ) {
+        Scaffold(
+            containerColor = Bg,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = BgAlt, titleContentColor = Ink
+                    ),
+                    navigationIcon = {
+                        Text(
+                            "☰", color = Ink, fontSize = 24.sp,
+                            modifier = Modifier
+                                .clickable { scope.launch { drawer.open() } }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Logo(Modifier.size(34.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(NAV[page], fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                Text("Huawei ONT Inspector Pro", color = InkDim, fontSize = 12.sp)
+                            }
+                        }
+                    },
+                    actions = { Box(Modifier.padding(end = 14.dp)) { StatusChip(connected) } }
+                )
+            },
+            bottomBar = {
+                Box(
+                    Modifier.fillMaxWidth().background(BgAlt).padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "${NAV[page]}  -  Huawei ONT Inspector Pro 1.1.0",
+                        color = InkDim, fontSize = 12.sp
                     )
                 }
             }
+        ) { padding ->
             Column(
-                Modifier
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.padding(padding).fillMaxSize().background(Bg)
+                    .padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (selected) {
-                    0 -> DetectTab()
-                    1 -> TelnetTab()
-                    2 -> XmlTab()
-                    3 -> HashTab()
-                    else -> DiagnosticsTab()
+                when (page) {
+                    0 -> DashboardPage(host, { host = it }, connected, deviceSummary, log) { page = it }
+                    1 -> TelnetPage(host, { host = it }, session,
+                        onState = { c, s -> connected = c; if (s.isNotEmpty()) deviceSummary = s },
+                        log = { log.add(it) })
+                    2 -> DeviceInfoPage(host, connected, session, deviceSummary)
+                    3 -> ConfigPage()
+                    4 -> HashPage()
+                    5 -> BackupPage()
+                    6 -> DiagnosticsPage(host, { host = it })
+                    7 -> RecoveryPage(host, { host = it })
+                    8 -> SettingsPage(host, { host = it })
+                    else -> AboutPage()
                 }
             }
         }
@@ -95,217 +244,443 @@ fun InspectorApp() {
 }
 
 @Composable
-fun OutputCard(text: String) {
-    if (text.isEmpty()) return
-    Card(Modifier.fillMaxWidth()) {
+fun StatusChip(connected: Boolean) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(if (connected) Color(0xFF123527) else Panel)
+            .border(1.dp, if (connected) OkGreen else Border, RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (connected) OkGreen else InkDim))
+        Spacer(Modifier.width(7.dp))
         Text(
-            text,
-            Modifier.padding(12.dp).heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState()),
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall
+            if (connected) "CONNECTED" else "DISCONNECTED",
+            color = if (connected) OkGreen else InkDim,
+            fontSize = 11.sp, fontWeight = FontWeight.Bold
         )
     }
 }
 
 @Composable
-fun DetectTab() {
-    var host by remember { mutableStateOf("192.168.100.1") }
-    var output by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    Text("Deteksi perangkat (ping + port 23/80), tanpa kredensial.")
-    OutlinedTextField(host, { host = it }, label = { Text("IP / host ONT") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true)
-    Button(enabled = !busy, onClick = {
-        busy = true; output = "Memeriksa..."
-        scope.launch {
-            output = withContext(Dispatchers.IO) {
-                val r = NetProbe.detect(host)
-                buildString {
-                    r.error?.let { appendLine(it) }
-                    appendLine("Host: ${r.host}")
-                    appendLine("Ter-resolve: ${r.resolved ?: "-"}")
-                    appendLine("Ping: ${if (r.reachable) "OK ${r.pingMs} ms" else "tidak menjawab"}")
-                    r.ports.forEach { p ->
-                        appendLine(
-                            "Port ${p.port}: ${if (p.open) "TERBUKA ${p.latencyMs} ms" else "tertutup"}" +
-                                (p.banner?.let { " | banner: $it" } ?: "")
-                        )
-                    }
-                }
-            }
-            busy = false
+fun PanelCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, color = Cyan, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            content()
         }
-    }) { Text("DETEKSI PERANGKAT") }
-    OutputCard(output)
+    }
 }
 
 @Composable
-fun TelnetTab() {
-    var host by remember { mutableStateOf("192.168.100.1") }
+fun Field(
+    value: String, onChange: (String) -> Unit, label: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    password: Boolean = false, number: Boolean = false, singleLine: Boolean = true
+) {
+    OutlinedTextField(
+        value, onChange, label = { Text(label) }, modifier = modifier,
+        singleLine = singleLine, shape = RoundedCornerShape(12.dp),
+        visualTransformation = if (password) PasswordVisualTransformation()
+        else androidx.compose.ui.text.input.VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (number) KeyboardType.Number else KeyboardType.Text
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Accent, unfocusedBorderColor = Border,
+            focusedLabelColor = Cyan, unfocusedLabelColor = InkDim,
+            focusedTextColor = Ink, unfocusedTextColor = Ink,
+            focusedContainerColor = PanelAlt, unfocusedContainerColor = PanelAlt
+        )
+    )
+}
+
+@Composable
+fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
+    ) { Text(text, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
+fun GhostButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Border),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan)
+    ) { Text(text, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
+fun OutputCard(text: String) {
+    if (text.isEmpty()) return
+    Card(
+        Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = LogBg),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+    ) {
+        Text(
+            text, color = Color(0xFFCFE3FF),
+            modifier = Modifier.padding(14.dp).heightIn(max = 440.dp)
+                .verticalScroll(rememberScrollState()),
+            fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp
+        )
+    }
+}
+
+@Composable
+fun PageTitle(title: String, subtitle: String) {
+    Column {
+        Text(title, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = InkDim, fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun DashboardPage(
+    host: String, onHost: (String) -> Unit, connected: Boolean,
+    deviceSummary: String, log: List<String>, go: (Int) -> Unit
+) {
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    PageTitle("Dashboard", "Inspect, diagnose, and back up Huawei ONTs — read-only by default.")
+    val cards = listOf(
+        Triple("Device", if (connected) "Connected" else "Not connected", deviceSummary),
+        Triple("Configuration", "Inspector ready", "Inspect hw_ctree.xml safely"),
+        Triple("Backup", "Integrity check", "SHA-256 verification"),
+        Triple("Diagnostics", "Ready", "Optical • WAN • PPPoE")
+    )
+    cards.chunked(2).forEach { rowCards ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            rowCards.forEach { (t, v, s) ->
+                Card(
+                    Modifier.weight(1f), shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Border)
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(t, color = Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(v, color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(s, color = InkDim, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+    PanelCard("Quick detect") {
+        Field(host, onHost, "IP / host ONT")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("DETEKSI PERANGKAT", !busy) {
+                busy = true; output = "Memeriksa..."
+                scope.launch {
+                    output = withContext(Dispatchers.IO) { detectText(host) }
+                    busy = false
+                }
+            }
+            GhostButton("TELNET MANAGER") { go(1) }
+        }
+        OutputCard(output)
+    }
+    PanelCard("Session log") {
+        log.takeLast(8).forEach { Text(it, color = InkDim, fontSize = 13.sp) }
+    }
+}
+
+private fun detectText(host: String): String {
+    val r = NetProbe.detect(host)
+    return buildString {
+        r.error?.let { appendLine(it) }
+        appendLine("Host: ${r.host}")
+        appendLine("Ter-resolve: ${r.resolved ?: "-"}")
+        appendLine("Ping: ${if (r.reachable) "OK ${r.pingMs} ms" else "tidak menjawab"}")
+        r.ports.forEach { p ->
+            appendLine(
+                "Port ${p.port}: ${if (p.open) "TERBUKA ${p.latencyMs} ms" else "tertutup"}" +
+                    (p.banner?.let { " | banner: $it" } ?: "")
+            )
+        }
+    }
+}
+
+@Composable
+fun TelnetPage(
+    host: String, onHost: (String) -> Unit, session: TelnetSession,
+    onState: (Boolean, String) -> Unit, log: (String) -> Unit
+) {
     var port by remember { mutableStateOf("23") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var command by remember { mutableStateOf("display version") }
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val session = remember { TelnetSession() }
     val scope = rememberCoroutineScope()
-    Text("Telnet manual. Kredensial dimasukkan sendiri, tidak disimpan, " +
-        "tidak ada kredensial bawaan. Perintah read-only saja.")
-    OutlinedTextField(host, { host = it }, label = { Text("IP / host ONT") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(port, { port = it }, label = { Text("Port") },
-            modifier = Modifier.weight(1f), singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-        OutlinedTextField(username, { username = it }, label = { Text("Username") },
-            modifier = Modifier.weight(2f), singleLine = true)
+    PageTitle("Telnet Manager", "Manual authorized login. Credentials are never stored or logged.")
+    PanelCard("Connection") {
+        Field(host, onHost, "IP / host ONT")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Field(port, { port = it }, "Port", Modifier.weight(1f), number = true)
+            Field(username, { username = it }, "Username", Modifier.weight(2f))
+        }
+        Field(password, { password = it }, "Password", password = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("CONNECT + LOGIN", !busy) {
+                busy = true; output = "Menghubungkan..."
+                val pw = password; password = ""
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            session.connect(host, port.toIntOrNull() ?: 23)
+                            session.login(username, pw)
+                        } catch (e: Exception) { "Gagal: ${e.message}" }
+                    }
+                    output = result
+                    val ok = !result.startsWith("Gagal")
+                    onState(ok, if (ok) "$host:${port}" else "")
+                    log(if (ok) "Telnet connected to $host." else "Telnet login failed.")
+                    busy = false
+                }
+            }
+            GhostButton("DISCONNECT", !busy) {
+                scope.launch(Dispatchers.IO) { session.close() }
+                onState(false, ""); output = "Terputus."; log("Telnet disconnected.")
+            }
+        }
     }
-    OutlinedTextField(password, { password = it }, label = { Text("Password") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true,
-        visualTransformation = PasswordVisualTransformation())
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(enabled = !busy, onClick = {
-            busy = true; output = "Menghubungkan..."
+    PanelCard("Read-only command") {
+        Field(command, { command = it }, "Perintah read-only")
+        PrimaryButton("KIRIM PERINTAH", !busy) {
+            busy = true
             scope.launch {
                 output = withContext(Dispatchers.IO) {
-                    try {
-                        session.connect(host, port.toIntOrNull() ?: 23)
-                        session.login(username, password)
-                    } catch (e: Exception) {
-                        "Gagal: ${e.message}"
-                    }
+                    try { session.execute(command) } catch (e: Exception) { "Gagal: ${e.message}" }
                 }
-                password = ""
                 busy = false
             }
-        }) { Text("CONNECT + LOGIN") }
-        OutlinedButton(enabled = !busy, onClick = {
-            scope.launch(Dispatchers.IO) { session.close() }
-            output = "Terputus."
-        }) { Text("DISCONNECT") }
-    }
-    OutlinedTextField(command, { command = it }, label = { Text("Perintah read-only") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true)
-    Button(enabled = !busy, onClick = {
-        busy = true
-        scope.launch {
-            output = withContext(Dispatchers.IO) {
-                try { session.execute(command) } catch (e: Exception) { "Gagal: ${e.message}" }
-            }
-            busy = false
         }
-    }) { Text("KIRIM PERINTAH") }
-    OutputCard(output)
+        Text(
+            "Hanya display/show/get/ping/help. Perintah mengubah ditolak sebelum ke socket.",
+            color = Warn, fontSize = 12.sp
+        )
+        OutputCard(output)
+    }
 }
 
 @Composable
-fun XmlTab() {
+fun DeviceInfoPage(host: String, connected: Boolean, session: TelnetSession, summary: String) {
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    PageTitle("Device Information", "Model, firmware, and hardware from the connected ONT.")
+    PanelCard("Device") {
+        Text(if (connected) "Connected: $summary" else "Not connected — buka Telnet Manager dulu.",
+            color = if (connected) OkGreen else InkDim)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("DETEKSI", !busy) {
+                busy = true
+                scope.launch {
+                    output = withContext(Dispatchers.IO) { detectText(host) }
+                    busy = false
+                }
+            }
+            GhostButton("DISPLAY VERSION", !busy && connected) {
+                busy = true
+                scope.launch {
+                    output = withContext(Dispatchers.IO) {
+                        try { session.execute("display version") }
+                        catch (e: Exception) { "Gagal: ${e.message}" }
+                    }
+                    busy = false
+                }
+            }
+        }
+        OutputCard(output)
+    }
+}
+
+@Composable
+fun ConfigPage() {
     var xml by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                xml = withContext(Dispatchers.IO) {
-                    try {
-                        context.contentResolver.openInputStream(uri)
-                            ?.bufferedReader()?.readText() ?: ""
-                    } catch (e: Exception) {
-                        ""
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            xml = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                } catch (e: Exception) { "" }
+            }
+        }
+    }
+    PageTitle("Configuration Inspector", "hw_ctree.xml analysis. Credential values are withheld.")
+    PanelCard("XML configuration") {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GhostButton("PILIH FILE XML") { picker.launch(arrayOf("*/*")) }
+            PrimaryButton("ANALISIS", xml.isNotEmpty()) {
+                val r = XmlAnalyzer.analyze(xml)
+                output = buildString {
+                    r.error?.let { appendLine(it) }
+                    appendLine("Elemen: ${r.elementCount}")
+                    appendLine("Nilai kredensial disembunyikan: ${r.withheldCount}")
+                    r.entries.forEach { e ->
+                        appendLine("<${e.tag}>")
+                        e.attributes.forEach { (k, v) -> appendLine("  $k = $v") }
                     }
                 }
             }
         }
+        Field(xml, { xml = it }, "Isi XML",
+            Modifier.fillMaxWidth().heightIn(min = 130.dp, max = 240.dp), singleLine = false)
+        OutputCard(output)
     }
-    Text("Analisis XML config (mis. hw_ctree.xml). Nilai kredensial disembunyikan.")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("PILIH FILE XML") }
-        Button(enabled = xml.isNotEmpty(), onClick = {
-            val r = XmlAnalyzer.analyze(xml)
-            output = buildString {
-                r.error?.let { appendLine(it) }
-                appendLine("Elemen: ${r.elementCount}")
-                appendLine("Nilai kredensial disembunyikan: ${r.withheldCount}")
-                r.entries.forEach { e ->
-                    appendLine("<${e.tag}>")
-                    e.attributes.forEach { (k, v) -> appendLine("  $k = $v") }
-                }
-            }
-        }) { Text("ANALISIS") }
-    }
-    OutlinedTextField(xml, { xml = it }, label = { Text("Isi XML") },
-        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp))
-    OutputCard(output)
 }
 
 @Composable
-fun HashTab() {
+fun HashPage() {
     var text by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                output = withContext(Dispatchers.IO) {
-                    try {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            "SHA-256 file:\n${Hashing.sha256Hex(input)}"
-                        } ?: "File tidak terbaca"
-                    } catch (e: Exception) {
-                        "Gagal: ${e.message}"
-                    }
-                }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            output = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        "SHA-256 file:\n${Hashing.sha256Hex(it)}"
+                    } ?: "File tidak terbaca"
+                } catch (e: Exception) { "Gagal: ${e.message}" }
             }
         }
     }
-    Text("SHA-256 untuk teks atau file.")
-    OutlinedTextField(text, { text = it }, label = { Text("Teks") },
-        modifier = Modifier.fillMaxWidth())
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { output = "SHA-256 teks:\n${Hashing.sha256Hex(text)}" }) {
-            Text("HASH TEKS")
+    PageTitle("SHA-256 Analyzer", "Hash text or a file, verify integrity.")
+    PanelCard("SHA-256") {
+        Field(text, { text = it }, "Teks", singleLine = false)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("HASH TEKS") { output = "SHA-256 teks:\n${Hashing.sha256Hex(text)}" }
+            GhostButton("HASH FILE") { picker.launch(arrayOf("*/*")) }
         }
-        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("HASH FILE") }
+        OutputCard(output)
     }
-    OutputCard(output)
 }
 
 @Composable
-fun DiagnosticsTab() {
-    var host by remember { mutableStateOf("192.168.100.1") }
+fun BackupPage() {
+    var output by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            output = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        "File backup terbaca.\nSHA-256:\n${Hashing.sha256Hex(it)}\n\n" +
+                            "Simpan hash ini untuk verifikasi integritas sebelum restore."
+                    } ?: "File tidak terbaca"
+                } catch (e: Exception) { "Gagal: ${e.message}" }
+            }
+        }
+    }
+    PageTitle("Backup Manager", "Verify a configuration backup before any restore.")
+    PanelCard("Backup integrity") {
+        Text(
+            "Belum ada backup tersimpan di aplikasi Android. Pilih file backup " +
+                "untuk memeriksa SHA-256-nya. Restore hanya lewat menu resmi perangkat.",
+            color = InkDim, fontSize = 14.sp
+        )
+        PrimaryButton("PILIH FILE BACKUP") { picker.launch(arrayOf("*/*")) }
+        OutputCard(output)
+    }
+}
+
+@Composable
+fun DiagnosticsPage(host: String, onHost: (String) -> Unit) {
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    Text("Diagnostik read-only: ping, port 23/80, sidik jari HTTP Web UI.")
-    OutlinedTextField(host, { host = it }, label = { Text("IP / host ONT") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true)
-    Button(enabled = !busy, onClick = {
-        busy = true; output = "Menjalankan diagnostik..."
-        scope.launch {
-            output = withContext(Dispatchers.IO) {
-                val r = NetProbe.detect(host)
-                buildString {
-                    r.error?.let { appendLine(it) }
-                    appendLine("Host: ${r.host} (${r.resolved ?: "-"})")
-                    appendLine("Ping: ${if (r.reachable) "OK ${r.pingMs} ms" else "tidak menjawab"}")
-                    r.ports.forEach { p ->
-                        appendLine("Port ${p.port}: ${if (p.open) "TERBUKA" else "tertutup"}")
-                    }
-                    appendLine()
-                    appendLine(NetProbe.httpFingerprint(host))
+    PageTitle("Network Diagnostics", "Ping, ports 23/80, and Web UI fingerprint — read-only.")
+    PanelCard("Diagnostics") {
+        Field(host, onHost, "IP / host ONT")
+        PrimaryButton("JALANKAN DIAGNOSTIK", !busy) {
+            busy = true; output = "Menjalankan diagnostik..."
+            scope.launch {
+                output = withContext(Dispatchers.IO) {
+                    detectText(host) + "\n" + NetProbe.httpFingerprint(host)
                 }
+                busy = false
             }
-            busy = false
         }
-    }) { Text("JALANKAN DIAGNOSTIK") }
-    OutputCard(output)
+        OutputCard(output)
+    }
+}
+
+@Composable
+fun RecoveryPage(host: String, onHost: (String) -> Unit) {
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    PageTitle("Access Recovery", "Authorized procedures only. No bypass, no hidden accounts.")
+    PanelCard("Check access paths") {
+        Field(host, onHost, "IP / host ONT")
+        PrimaryButton("CEK PORT 23/80", !busy) {
+            busy = true
+            scope.launch {
+                output = withContext(Dispatchers.IO) { detectText(host) }
+                busy = false
+            }
+        }
+        Text(
+            "• Web UI terbuka (80): login dengan akun resmi, cek menu ACL/maintenance.\n" +
+                "• Telnet terbuka (23): login manual di Telnet Manager.\n" +
+                "• Keduanya tertutup: minta akses admin resmi ke ISP, atau reset " +
+                "pabrik dengan tombol fisik bila perangkat milik sendiri.\n" +
+                "Aplikasi ini tidak membuka telnet dan tidak mengekstrak password.",
+            color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
+        )
+        OutputCard(output)
+    }
+}
+
+@Composable
+fun SettingsPage(host: String, onHost: (String) -> Unit) {
+    PageTitle("Application Settings", "Non-secret preferences only.")
+    PanelCard("Connection defaults") {
+        Field(host, onHost, "IP / host ONT default")
+        Text(
+            "Host ini dipakai bersama di Dashboard, Telnet, Diagnostik, dan " +
+                "Access Recovery selama aplikasi terbuka. Password tidak pernah " +
+                "disimpan. Tema: gelap navy, sama dengan edisi desktop.",
+            color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
+        )
+    }
+}
+
+@Composable
+fun AboutPage() {
+    PageTitle("About", "Huawei ONT Inspector Pro")
+    PanelCard("Huawei ONT Inspector Pro v1.1.0") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Logo(Modifier.size(64.dp))
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text("DaffiyaNet", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Android edition • min Android 8 (API 26)", color = InkDim, fontSize = 13.sp)
+            }
+        }
+        Text(
+            "Inspect, diagnose, and back up Huawei ONTs through authorized " +
+                "Telnet and Web UI access. Read-only by default. No credential " +
+                "bypass, no password extraction, no privilege escalation.\n\n" +
+                "Telnet mengirim kredensial dalam plaintext dan tidak " +
+                "mengautentikasi perangkat; gunakan hanya di jaringan LAN sendiri.",
+            color = InkDim, fontSize = 14.sp, lineHeight = 21.sp
+        )
+    }
 }
