@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,7 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -444,20 +447,48 @@ fun GhostButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     ) { Text(text, fontWeight = FontWeight.Bold) }
 }
 
+/** Blok terakhir output terminal: mulai dari perintah "$ ..." terakhir. */
+private fun lastOutputBlock(text: String): String {
+    val marker = text.lastIndexOf("\n$ ")
+    val block = if (marker >= 0) text.substring(marker + 1) else text
+    return block.trim()
+}
+
 @Composable
-fun OutputCard(text: String) {
+fun OutputCard(text: String, showCopyButtons: Boolean = false) {
     if (text.isEmpty()) return
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(text) { mutableStateOf("") }
     Card(
         Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LogBg),
         border = androidx.compose.foundation.BorderStroke(1.dp, Border)
     ) {
-        Text(
-            text, color = Color(0xFFCFE3FF),
-            modifier = Modifier.padding(14.dp).heightIn(max = 440.dp)
-                .verticalScroll(rememberScrollState()),
-            fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp
-        )
+        Column(Modifier.padding(14.dp)) {
+            if (showCopyButtons) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GhostButton("SALIN OUTPUT") {
+                        clipboard.setText(AnnotatedString(text))
+                        copied = "Seluruh output tersalin."
+                    }
+                    GhostButton("SALIN BLOK TERAKHIR") {
+                        clipboard.setText(AnnotatedString(lastOutputBlock(text)))
+                        copied = "Blok terakhir tersalin."
+                    }
+                }
+                if (copied.isNotEmpty())
+                    Text(copied, color = OkGreen, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+            }
+            SelectionContainer {
+                Text(
+                    text, color = Color(0xFFCFE3FF),
+                    modifier = Modifier.heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState()),
+                    fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp
+                )
+            }
+        }
     }
 }
 
@@ -635,7 +666,11 @@ fun TelnetPage(
         }
     }
     PanelCard("Terminal Telnet (full akses)") {
+        val clipboard = LocalClipboardManager.current
         Field(command, { command = it }, "Ketik perintah apa pun, seperti Termux")
+        GhostButton("TEMPEL PERINTAH") {
+            clipboard.getText()?.text?.let { command = it.trim() }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PrimaryButton("KIRIM PERINTAH", !busy) {
                 busy = true
@@ -663,7 +698,7 @@ fun TelnetPage(
             "Terminal penuh: perintah apa pun yang kamu ketik dikirim apa adanya ke perangkatmu sesudah login manual. Hati-hati, perintah mengubah benar-benar dijalankan perangkat.",
             color = Warn, fontSize = 12.sp
         )
-        OutputCard(output)
+        OutputCard(output, showCopyButtons = true)
     }
     if (loggedIn) {
         PanelCard("Katalog Perintah Modem (sesudah login)") {
@@ -796,6 +831,10 @@ fun ConfigPage(routerType: String, onRouterType: (String) -> Unit) {
         }
         if (fileName.isNotEmpty()) {
             Text("File: $fileName", color = InkDim, fontSize = 13.sp)
+        }
+        val clipboard = LocalClipboardManager.current
+        GhostButton("TEMPEL DARI CLIPBOARD") {
+            clipboard.getText()?.text?.let { pasted = it; fileBytes = null; fileName = "" }
         }
         Field(pasted, { pasted = it }, "Atau tempel isi XML/teks di sini",
             Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 220.dp), singleLine = false)

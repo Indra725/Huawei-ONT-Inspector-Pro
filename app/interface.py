@@ -123,6 +123,14 @@ def send_ctrl_c(client: Any, timeout: float = 5.0) -> str:
     return sanitize_console_text(text, 200_000)
 
 
+def _last_output_block(text: str) -> str:
+    """Blok terakhir output terminal: mulai dari perintah '$ ...' terakhir."""
+    marker = text.rfind("$ ")
+    # Console lines carry a [HH:MM:SS] stamp before the '$'.
+    block = text[marker:] if marker >= 0 else text
+    return block.strip()
+
+
 NAV_ENTRIES = (
     "Dashboard",
     "Telnet Manager",
@@ -432,16 +440,33 @@ class TelnetPage(Page):
         self.console.setPlaceholderText("session output")
         self.body.addWidget(self.console, 1)
 
+        copy_row = QHBoxLayout()
+        self.copy_output_button = QPushButton("SALIN OUTPUT")
+        self.copy_output_button.clicked.connect(
+            lambda: self._copy_console_output(False))
+        self.copy_block_button = QPushButton("SALIN BLOK TERAKHIR")
+        self.copy_block_button.clicked.connect(
+            lambda: self._copy_console_output(True))
+        self.copy_status = QLabel("")
+        copy_row.addWidget(self.copy_output_button)
+        copy_row.addWidget(self.copy_block_button)
+        copy_row.addWidget(self.copy_status)
+        copy_row.addStretch(1)
+        self.body.addLayout(copy_row)
+
         command_row = QHBoxLayout()
         self.command = QLineEdit()
         self.command.setPlaceholderText("terminal: type any command, e.g. display version")
         self.command.returnPressed.connect(self.send_command)
         self.send_button = QPushButton("Send")
         self.send_button.clicked.connect(self.send_command)
+        self.paste_button = QPushButton("TEMPEL")
+        self.paste_button.clicked.connect(self._paste_command)
         self.ctrl_c_button = QPushButton("Ctrl-C")
         self.ctrl_c_button.clicked.connect(self.send_ctrl_c_clicked)
         command_row.addWidget(self.command, 1)
         command_row.addWidget(self.send_button)
+        command_row.addWidget(self.paste_button)
         command_row.addWidget(self.ctrl_c_button)
         self.body.addLayout(command_row)
 
@@ -536,6 +561,18 @@ class TelnetPage(Page):
     def log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.console.appendPlainText(f"[{stamp}] {sanitize_console_text(message, 8000)}")
+
+    def _paste_command(self) -> None:
+        self.command.setText(QApplication.clipboard().text().strip())
+        self.command.setFocus()
+
+    def _copy_console_output(self, last_block: bool) -> None:
+        text = self.console.toPlainText()
+        if last_block:
+            text = _last_output_block(text)
+        QApplication.clipboard().setText(text)
+        self.copy_status.setText(
+            "Blok terakhir tersalin." if last_block else "Seluruh output tersalin.")
 
     def _set_busy(self, busy: bool, text: str = "") -> None:
         self.progress.setVisible(busy)

@@ -271,6 +271,13 @@ def _append_text(box: tk.Text, text: str) -> None:
     box.configure(state="disabled")
 
 
+def _last_output_block(text: str) -> str:
+    """Blok terakhir output terminal: mulai dari perintah '> ...' terakhir."""
+    marker = text.rfind("\n> ")
+    block = text[marker + 1:] if marker >= 0 else text
+    return block.strip()
+
+
 class Page(tk.Frame):
     def __init__(self, parent: tk.Misc, title: str, subtitle: str = "") -> None:
         super().__init__(parent, bg=PALETTE["bg"])
@@ -709,6 +716,7 @@ class MainWindowTk(tk.Tk):
         entry.pack(side="left", padx=10)
         entry.bind("<Return>", lambda _e: self._telnet_send())
         _button(cmd_row, "Send", self._telnet_send).pack(side="left")
+        _button(cmd_row, "TEMPEL", self._paste_telnet_command).pack(side="left", padx=3)
         _button(cmd_row, "Ctrl-C", self._telnet_ctrl_c).pack(side="left", padx=3)
         _label(page, "Full terminal: any command you type is sent exactly as typed "
                      "after manual login. Changing commands really run on the device.", dim=True, size=9).pack(
@@ -745,8 +753,34 @@ class MainWindowTk(tk.Tk):
             lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         self._rebuild_catalog()
         # catalog_frame belum di-pack: muncul sesudah login berhasil.
+        copy_row = tk.Frame(page, bg=PALETTE["bg"])
+        copy_row.pack(fill="x", padx=12, pady=(6, 0))
+        _button(copy_row, "SALIN OUTPUT",
+                lambda: self._copy_telnet_output(False)).pack(side="left", padx=3)
+        _button(copy_row, "SALIN BLOK TERAKHIR",
+                lambda: self._copy_telnet_output(True)).pack(side="left", padx=3)
+        self.var_copy_status = tk.StringVar(value="")
+        _label(copy_row, "", dim=True, size=9).pack(side="left", padx=8)
+        copy_row.winfo_children()[-1].configure(textvariable=self.var_copy_status)
         self.telnet_log = _text_box(page, height=10)
         return page
+
+    def _paste_telnet_command(self) -> None:
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            return
+        self.var_command.set(text.strip())
+
+    def _copy_telnet_output(self, last_block: bool) -> None:
+        text = self.telnet_log.get("1.0", "end-1c")
+        if last_block:
+            text = _last_output_block(text)
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update_idletasks()
+        self.var_copy_status.set(
+            "Blok terakhir tersalin." if last_block else "Seluruh output tersalin.")
 
     def _rebuild_catalog(self) -> None:
         for child in self.catalog_inner.winfo_children():
