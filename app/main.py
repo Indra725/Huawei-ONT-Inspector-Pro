@@ -168,13 +168,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from .interface import create_application
     except ImportError as exc:
-        sys.stderr.write(
-            f"{APP_NAME} could not start because a dependency is missing:\n  {exc}\n\n"
-            "Install the dependencies with:\n  pip install -r requirements.txt\n"
-        )
+        _emit(f"{APP_NAME} could not start because a dependency is missing: {exc}")
+        _emit("Install the dependencies with: pip install -r requirements.txt")
         return 2
     except Exception as exc:  # noqa: BLE001 - e.g. missing Qt platform plugin
-        sys.stderr.write(f"{APP_NAME} could not initialise the interface:\n  {exc}\n")
+        _emit(f"{APP_NAME} could not initialise the interface: {exc}")
         return 2
 
     app, window = create_application(sys.argv)
