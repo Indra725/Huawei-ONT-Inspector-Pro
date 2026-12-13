@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QScrollArea,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_PUBLISHER, __version__
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
+from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
 from .config_analyzer import (
     CONFIG_PATH,
@@ -417,6 +419,92 @@ class TelnetPage(Page):
         command_row.addWidget(self.ctrl_c_button)
         self.body.addLayout(command_row)
 
+        # Katalog perintah per merek: hanya tampil sesudah login berhasil.
+        self.catalog_box = QFrame()
+        self.catalog_box.setObjectName("Card")
+        catalog_layout = QVBoxLayout(self.catalog_box)
+        catalog_layout.addWidget(QLabel("Katalog Perintah Modem (sesudah login)"))
+        brand_row = QHBoxLayout()
+        brand_row.addWidget(QLabel("Merek modem"))
+        self.brand_combo = QComboBox()
+        self.brand_combo.addItems(list(BRANDS))
+        self.brand_combo.currentTextChanged.connect(lambda _t: self._rebuild_catalog())
+        brand_row.addWidget(self.brand_combo)
+        save_btn = QPushButton("SIMPAN PERMANEN")
+        save_btn.setObjectName("Primary")
+        save_btn.clicked.connect(
+            lambda: self._send_catalog_command(
+                save_command(self.brand_combo.currentText()), True,
+                "Simpan permanen konfigurasi modem."))
+        brand_row.addWidget(save_btn)
+        brand_row.addStretch(1)
+        catalog_layout.addLayout(brand_row)
+        warn = QLabel(
+            "Tombol mengirim perintah ke sesi login ini. Perintah bertanda "
+            "template sintaksnya beda antar model/firmware: cek parameter "
+            "dan peringatan sebelum kirim. Ketik bebas tetap bisa di atas.")
+        warn.setWordWrap(True)
+        catalog_layout.addWidget(warn)
+        self.catalog_scroll = QScrollArea()
+        self.catalog_scroll.setWidgetResizable(True)
+        self.catalog_scroll.setMaximumHeight(260)
+        catalog_layout.addWidget(self.catalog_scroll)
+        self._rebuild_catalog()
+        self.catalog_box.setVisible(False)
+        self.body.addWidget(self.catalog_box)
+
+    def _rebuild_catalog(self) -> None:
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        current_group = None
+        for cmd in commands_for(self.brand_combo.currentText()):
+            if cmd.group != current_group:
+                current_group = cmd.group
+                head = QLabel(current_group)
+                head.setObjectName("CardTitle")
+                layout.addWidget(head)
+            row = QHBoxLayout()
+            title = cmd.label + (" [template]" if cmd.template else "")
+            btn = QPushButton(title)
+            row.addWidget(btn)
+            row.addWidget(QLabel(cmd.template_text))
+            fields: dict[str, QLineEdit] = {}
+            for param in cmd.params:
+                row.addWidget(QLabel(param.label))
+                field = QLineEdit(param.default)
+                field.setMaximumWidth(150)
+                fields[param.name] = field
+                row.addWidget(field)
+            btn.clicked.connect(
+                lambda _checked=False, c=cmd, f=fields: self._send_catalog_command(
+                    c.render({k: v.text() for k, v in f.items()}), c.danger, c.note))
+            row.addStretch(1)
+            layout.addLayout(row)
+            if cmd.note:
+                note = QLabel(cmd.note)
+                note.setWordWrap(True)
+                layout.addWidget(note)
+        layout.addStretch(1)
+        self.catalog_scroll.setWidget(inner)
+
+    def _send_catalog_command(self, command: str, danger: bool, note: str) -> None:
+        client = self.window.client
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Login Telnet dulu.")
+            return
+        if danger:
+            answer = QMessageBox.question(
+                self, "Konfirmasi perintah",
+                f"Kirim perintah ini ke modem?\n\n{command}\n\n{note}")
+            if answer != QMessageBox.Yes:
+                return
+        self.log(f"$ {command}")
+        self.window.run_task(
+            lambda: send_terminal_line(client, command),
+            lambda output: self.log(output),
+            self._on_failed,
+        )
+
     # ------------------------------------------------------------- behaviour
     def log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -497,6 +585,7 @@ class TelnetPage(Page):
         self.window.identity = payload["identity"]
         self.window.last_outputs = payload["outputs"]
         self._set_busy(False, f"AUTHENTICATED ({login.privilege})")
+        self.catalog_box.setVisible(True)
         self.status.setStyleSheet(chip_style("ok"))
         self.log(f"authenticated; device reports privilege: {login.privilege}")
         if payload["console"]:
@@ -510,6 +599,7 @@ class TelnetPage(Page):
         QMessageBox.critical(self, "Connection failed", message)
 
     def disconnect(self) -> None:
+        self.catalog_box.setVisible(False)
         self.window.detach_client()
         self._set_busy(False, "DISCONNECTED")
         self.log("disconnected")

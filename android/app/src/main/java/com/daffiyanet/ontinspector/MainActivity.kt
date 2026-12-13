@@ -27,7 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -69,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.NetProbe
 import com.daffiyanet.ontinspector.core.TelnetSession
+import com.daffiyanet.ontinspector.core.CatalogCommand
+import com.daffiyanet.ontinspector.core.CommandCatalog
 import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import kotlinx.coroutines.Dispatchers
@@ -422,7 +426,43 @@ fun TelnetPage(
     var command by remember { mutableStateOf("display version") }
     var output by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var loggedIn by remember { mutableStateOf(false) }
+    var brand by remember { mutableStateOf("Huawei") }
+    var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val paramValues = remember { mutableMapOf<String, String>() }
     val scope = rememberCoroutineScope()
+    fun sendCatalog(command: String, danger: Boolean, note: String) {
+        if (!loggedIn) { output += "\nLogin Telnet dulu."; return }
+        if (danger) { pending = command to note; return }
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try { session.execute(command) } catch (e: Exception) { "Gagal: ${e.message}" }
+            }
+            output = (output + "\n$ " + command + "\n" + result).takeLast(60000)
+            busy = false
+        }
+    }
+    pending?.let { (command, note) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Konfirmasi perintah") },
+            text = { Text("Kirim perintah ini ke modem?\n\n$command\n\n$note") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = null; busy = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            try { session.execute(command) } catch (e: Exception) { "Gagal: ${e.message}" }
+                        }
+                        output = (output + "\n$ " + command + "\n" + result).takeLast(60000)
+                        busy = false
+                    }
+                }) { Text("KIRIM") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("BATAL") } }
+        )
+    }
     PageTitle("Telnet Manager", "Manual authorized login. Credentials are never stored or logged.")
     PanelCard("Connection") {
         Field(host, onHost, "IP / host ONT")
@@ -444,6 +484,7 @@ fun TelnetPage(
                     }
                     output = result
                     val ok = !result.startsWith("Gagal")
+                    loggedIn = ok
                     onState(ok, if (ok) "$host:${port}" else "")
                     log(if (ok) "Telnet connected to $host." else "Telnet login failed.")
                     busy = false
@@ -451,6 +492,7 @@ fun TelnetPage(
             }
             GhostButton("DISCONNECT", !busy) {
                 scope.launch(Dispatchers.IO) { session.close() }
+                loggedIn = false
                 onState(false, ""); output = "Terputus."; log("Telnet disconnected.")
             }
         }
@@ -485,6 +527,54 @@ fun TelnetPage(
             color = Warn, fontSize = 12.sp
         )
         OutputCard(output)
+    }
+    if (loggedIn) {
+        PanelCard("Katalog Perintah Modem (sesudah login)") {
+            Text("Merek modem", color = InkDim, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CommandCatalog.brands.forEach { b ->
+                    if (b == brand) PrimaryButton(b, !busy) { brand = b }
+                    else GhostButton(b, !busy) { brand = b }
+                }
+            }
+            PrimaryButton("SIMPAN PERMANEN", !busy) {
+                sendCatalog(CommandCatalog.saveCommand(brand), true,
+                    "Simpan permanen konfigurasi $brand.")
+            }
+            Text(
+                "Tombol mengirim perintah ke sesi login ini. Perintah bertanda template " +
+                    "sintaksnya beda antar model/firmware: cek parameter dan peringatan " +
+                    "sebelum kirim. Ketik bebas tetap bisa di terminal atas.",
+                color = Warn, fontSize = 12.sp
+            )
+            var currentGroup = ""
+            CommandCatalog.commandsFor(brand).forEach { cmd: CatalogCommand ->
+                if (cmd.group != currentGroup) {
+                    currentGroup = cmd.group
+                    Text(currentGroup, color = Cyan, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                Text(cmd.templateText, color = InkDim, fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace)
+                cmd.params.forEach { param ->
+                    var value by remember(cmd.label, param.name) {
+                        mutableStateOf(paramValues[cmd.label + param.name] ?: param.default)
+                    }
+                    Field(value, {
+                        value = it; paramValues[cmd.label + param.name] = it
+                    }, param.label)
+                }
+                GhostButton(
+                    cmd.label + if (cmd.template) " [template]" else "", !busy
+                ) {
+                    val values = cmd.params.associate {
+                        it.name to (paramValues[cmd.label + it.name] ?: it.default)
+                    }
+                    sendCatalog(cmd.render(values), cmd.danger, cmd.note)
+                }
+                if (cmd.note.isNotEmpty())
+                    Text(cmd.note, color = Warn, fontSize = 11.sp)
+            }
+        }
     }
 }
 

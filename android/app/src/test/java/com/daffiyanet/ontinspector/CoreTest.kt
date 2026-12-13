@@ -1,5 +1,6 @@
 package com.daffiyanet.ontinspector
 
+import com.daffiyanet.ontinspector.core.CommandCatalog
 import com.daffiyanet.ontinspector.core.CommandGuard
 import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.Hashing
@@ -138,5 +139,24 @@ class CoreTest {
         assertEquals("Login:", visible.toString(Charsets.UTF_8))
         assertEquals(3, replies.size)
         assertEquals(254.toByte(), replies[1]) // DONT
+    }
+
+    @Test
+    fun commandCatalogPerBrand() {
+        for (brand in listOf("Huawei", "ZTE", "FiberHome")) {
+            val groups = CommandCatalog.commandsFor(brand).map { it.group }.toSet()
+            assertEquals(CommandCatalog.groups.toSet(), groups)
+        }
+        val huawei = CommandCatalog.commandsFor("Huawei").map { it.templateText }
+        assertTrue("display version" in huawei)
+        assertTrue("display equip hardinfo" in huawei)
+        val ssid = CommandCatalog.catalog.first { it.brand == "Huawei" && "SSID" in it.label }
+        assertTrue("RumahKu" in ssid.render(mapOf("ssid" to "RumahKu")))
+        assertEquals("save", CommandCatalog.saveCommand("Huawei"))
+        assertEquals("write", CommandCatalog.saveCommand("ZTE"))
+        assertEquals("save config", CommandCatalog.saveCommand("FiberHome"))
+        CommandCatalog.catalog.filter { it.template }.forEach {
+            assertTrue(it.note.isNotEmpty())
+        }
     }
 }

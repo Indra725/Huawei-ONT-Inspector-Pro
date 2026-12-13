@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from . import APP_NAME, APP_PUBLISHER, APP_SLUG, __version__
 from .backup_manager import BackupError, BackupManager
+from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_analyzer import analyze_config, describe_backup_requirement
 from .config_reader import read_config
 from .device_detector import identify_command_results, read_only_commands
@@ -527,8 +528,103 @@ class MainWindowTk(tk.Tk):
         _label(page, "Full terminal: any command you type is sent exactly as typed "
                      "after manual login. Changing commands really run on the device.", dim=True, size=9).pack(
             anchor="w", padx=12)
-        self.telnet_log = _text_box(page, height=13)
+        # Katalog perintah per merek: hanya tampil sesudah login berhasil.
+        self.catalog_frame = tk.Frame(page, bg=PALETTE["panel"],
+                                      highlightthickness=1,
+                                      highlightbackground=PALETTE["border"])
+        _label(self.catalog_frame, "Katalog Perintah Modem (sesudah login)",
+               bold=True).pack(anchor="w", padx=10, pady=(8, 2))
+        brand_row = tk.Frame(self.catalog_frame, bg=PALETTE["panel"])
+        brand_row.pack(fill="x", padx=10, pady=4)
+        _label(brand_row, "Merek modem", dim=True).pack(side="left")
+        self.var_brand = tk.StringVar(value="Huawei")
+        brand_box = ttk.Combobox(brand_row, textvariable=self.var_brand,
+                                 values=list(BRANDS), state="readonly", width=16)
+        brand_box.pack(side="left", padx=8)
+        brand_box.bind("<<ComboboxSelected>>", lambda _e: self._rebuild_catalog())
+        _button(brand_row, "SIMPAN PERMANEN", self._catalog_save,
+                accent=True).pack(side="left", padx=4)
+        _label(self.catalog_frame,
+               "Tombol mengirim perintah ke sesi login ini. Perintah bertanda "
+               "template sintaksnya beda antar model/firmware: cek parameter "
+               "dan peringatan sebelum kirim. Ketik bebas tetap bisa di atas.",
+               dim=True, size=9).pack(anchor="w", padx=10)
+        canvas = tk.Canvas(self.catalog_frame, bg=PALETTE["panel"],
+                           highlightthickness=0, height=230)
+        scroll = tk.Scrollbar(self.catalog_frame, command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=6)
+        scroll.pack(side="right", fill="y", pady=6)
+        self.catalog_inner = tk.Frame(canvas, bg=PALETTE["panel"])
+        canvas.create_window((0, 0), window=self.catalog_inner, anchor="nw")
+        self.catalog_inner.bind(
+            "<Configure>",
+            lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        self._rebuild_catalog()
+        # catalog_frame belum di-pack: muncul sesudah login berhasil.
+        self.telnet_log = _text_box(page, height=10)
         return page
+
+    def _rebuild_catalog(self) -> None:
+        for child in self.catalog_inner.winfo_children():
+            child.destroy()
+        brand = self.var_brand.get()
+        current_group = None
+        for cmd in commands_for(brand):
+            if cmd.group != current_group:
+                current_group = cmd.group
+                _label(self.catalog_inner, current_group, bold=True).pack(
+                    anchor="w", padx=4, pady=(10, 2))
+            row = tk.Frame(self.catalog_inner, bg=PALETTE["panel"])
+            row.pack(fill="x", padx=4, pady=2)
+            title = cmd.label + (" [template]" if cmd.template else "")
+            _button(row, title,
+                    lambda c=cmd, r=row: self._catalog_send(c, r),
+                    danger=cmd.danger).pack(side="left")
+            _label(row, cmd.template_text, dim=True, size=9).pack(side="left", padx=8)
+            for param in cmd.params:
+                var = tk.StringVar(value=param.default)
+                _label(row, param.label, dim=True, size=9).pack(side="left", padx=(8, 2))
+                _entry(row, var, width=16).pack(side="left")
+                setattr(row, f"param_{param.name}", var)
+            if cmd.note:
+                _label(self.catalog_inner, cmd.note, dim=True, size=8).pack(
+                    anchor="w", padx=12)
+
+    def _catalog_send(self, cmd: CatalogCommand, row: tk.Frame) -> None:
+        values = {}
+        for param in cmd.params:
+            var = getattr(row, f"param_{param.name}", None)
+            values[param.name] = var.get() if var is not None else param.default
+        self._send_catalog_command(cmd.render(values), cmd.danger, cmd.note)
+
+    def _catalog_save(self) -> None:
+        brand = self.var_brand.get()
+        self._send_catalog_command(save_command(brand), True,
+                                   f"Simpan permanen konfigurasi {brand}.")
+
+    def _send_catalog_command(self, command: str, danger: bool, note: str) -> None:
+        if self.client is None or not self.client.session.authenticated:
+            messagebox.showinfo(APP_NAME, "Login Telnet dulu.")
+            return
+        if danger and not messagebox.askyesno(
+                APP_NAME,
+                f"Kirim perintah ini ke modem?\n\n{command}\n\n{note}"):
+            return
+        client = self.client
+        _append_text(self.telnet_log, f"\n> {command}\n")
+        self.run_async(
+            lambda: send_terminal_line(client, command),
+            lambda output: _append_text(self.telnet_log, f"{output}\n"),
+            lambda m: _append_text(self.telnet_log, f"Command failed: {m}\n"),
+        )
+
+    def _show_catalog(self, show: bool) -> None:
+        if show:
+            self.catalog_frame.pack(fill="x", padx=12, pady=6,
+                                    before=self.telnet_log.master)
+        else:
+            self.catalog_frame.pack_forget()
 
     def _telnet_connect(self) -> None:
         host = self.var_host.get().strip()
@@ -572,6 +668,7 @@ class MainWindowTk(tk.Tk):
             login = payload["login"]
             self.command_results = payload["results"]
             if login.authenticated:
+                self._show_catalog(True)
                 self.identity = identify_command_results(self.command_results)
                 self._set_chip(f"CONNECTED {config.host}", True)
                 _append_text(
@@ -583,6 +680,7 @@ class MainWindowTk(tk.Tk):
                     _append_text(self.telnet_log, f"\n> {res.command}\n{res.output}\n")
                 self._log_dashboard(f"Connected to {config.host}; device scan complete.")
             else:
+                self._show_catalog(False)
                 self._set_chip("DISCONNECTED", False)
                 _append_text(
                     self.telnet_log,
@@ -657,6 +755,7 @@ class MainWindowTk(tk.Tk):
                 pass
             self.client = None
         self.var_cred.set("")
+        self._show_catalog(False)
         self._set_chip("DISCONNECTED", False)
         _append_text(self.telnet_log, "Disconnected. Credentials wiped.\n")
         self._log_dashboard("Disconnected.")
