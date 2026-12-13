@@ -1,0 +1,15 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1,0,0,0), prodvers=(1,0,0,0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'DaffiyaNet'),
+      StringStruct('FileDescription', 'Huawei ONT Inspector Pro'),
+      StringStruct('FileVersion', '1.0.0'),
+      StringStruct('InternalName', 'Huawei_ONT_Inspector_Pro'),
+      StringStruct('LegalCopyright', 'Copyright (c) 2026 Indra (DaffiyaNet)'),
+      StringStruct('OriginalFilename', 'Huawei_ONT_Inspector_Pro.exe'),
+      StringStruct('ProductName', 'Huawei ONT Inspector Pro'),
+      StringStruct('ProductVersion', '1.0.0')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
