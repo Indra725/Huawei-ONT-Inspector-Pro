@@ -207,6 +207,36 @@ class CoreTest {
     }
 
     @Test
+    fun summaryCategoriesWanPppoeWifiTelnetWeb() {
+        val xml = "<InternetGatewayDevice>" +
+            "<WANPPPConnection Name=\"1_INTERNET_R_VID_200\" VLANID=\"200\" " +
+            "ConnectionType=\"IP_Routed\" Username=\"pelanggan01\" " +
+            "Password=\"sandi-pppoe\"/>" +
+            "<WLANConfigurationInstance SSID=\"rumah\" " +
+            "PreSharedKey=\"sandi-wifi\"/>" +
+            "<X_HW_CLIUserInfoInstance Username=\"root\" " +
+            "Userpassword=\"sandi-cli\"/>" +
+            "<X_HW_WebUserInfoInstance UserName=\"telecomadmin\" " +
+            "Password=\"sandi-web\"/>" +
+            "</InternetGatewayDevice>"
+        val text = ConfigReader.read(xml.toByteArray(), "huawei").text
+        assertTrue(text.indexOf("--- WAN Info ---") <
+            text.indexOf("VLANID = 200"))
+        assertTrue(text.indexOf("VLANID = 200") <
+            text.indexOf("--- PPPoE Info ---"))
+        assertTrue(text.indexOf("--- PPPoE Info ---") <
+            text.indexOf("Username = pelanggan01"))
+        assertTrue(text.indexOf("--- WiFi Info ---") <
+            text.indexOf("SSID = rumah"))
+        assertTrue(text.indexOf("--- Telnet/SSH Info ---") <
+            text.indexOf("Userpassword = sandi-cli"))
+        assertTrue(text.indexOf("--- Web Admin Info ---") <
+            text.indexOf("UserName = telecomadmin"))
+        assertTrue(text.indexOf("UserName = telecomadmin") <
+            text.indexOf("=== Isi file lengkap apa adanya ==="))
+    }
+
+    @Test
     fun telnetCodecStripsIacAndRefuses() {
         val data = byteArrayOf(255.toByte(), 251.toByte(), 1, 'L'.code.toByte(),
             'o'.code.toByte(), 'g'.code.toByte(), 'i'.code.toByte(), 'n'.code.toByte(),

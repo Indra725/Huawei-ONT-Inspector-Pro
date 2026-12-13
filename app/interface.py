@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QDesktopServices, QIcon, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -58,6 +58,15 @@ from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
 from .lan_devices import render_devices, scan_lan
 from .updater import check_update
+
+def _wrap_text_edit(edit):
+    """Wrap long unspaced tokens; scrollbars appear only when needed."""
+    edit.setLineWrapMode(type(edit).WidgetWidth)
+    edit.setWordWrapMode(QTextOption.WrapAnywhere)
+    edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    edit.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    return edit
+
 from .config_analyzer import (
     CONFIG_PATH,
     TARGET_SECTION,
@@ -470,7 +479,7 @@ class TelnetPage(Page):
         self.status.setStyleSheet(chip_style("idle"))
         self.body.addWidget(self.status, 0, Qt.AlignLeft)
 
-        self.console = QPlainTextEdit()
+        self.console = _wrap_text_edit(QPlainTextEdit())
         self.console.setObjectName("Console")
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(20000)
@@ -876,7 +885,7 @@ class ConfigPage(Page):
         self.state.setStyleSheet(chip_style("idle"))
         self.body.addWidget(self.state, 0, Qt.AlignLeft)
 
-        self.notes = QPlainTextEdit()
+        self.notes = _wrap_text_edit(QPlainTextEdit())
         self.notes.setReadOnly(True)
         self.notes.setMaximumBlockCount(200000)
         self.notes.setPlaceholderText("format detection, safety-gate notes and section analysis")
@@ -1097,7 +1106,7 @@ class HashPage(Page):
         self.window = window
         self.analyzer = HashAnalyzer()
 
-        self.text_input = QPlainTextEdit()
+        self.text_input = _wrap_text_edit(QPlainTextEdit())
         self.text_input.setPlaceholderText("text to hash")
         self.text_input.setMaximumHeight(120)
         self.body.addWidget(QLabel("Text"))
@@ -1450,7 +1459,7 @@ class LanDevicesPage(Page):
         scan_button.clicked.connect(self.scan_now)
         row.addWidget(scan_button)
         self.body.addLayout(row)
-        self.output = QPlainTextEdit()
+        self.output = _wrap_text_edit(QPlainTextEdit())
         self.output.setReadOnly(True)
         self.output.setPlaceholderText(
             "Tekan PINDAI PERANGKAT sesudah terhubung ke WiFi/LAN router.")
@@ -1504,7 +1513,7 @@ class RecoveryPage(Page):
         self.table = _make_table(["#", "Step", "Status", "Evidence"])
         self.body.addWidget(self.table, 1)
         self.steps: list[Any] = []
-        self.detail = QTextEdit()
+        self.detail = _wrap_text_edit(QTextEdit())
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(140)
         self.body.addWidget(self.detail)
@@ -1638,7 +1647,7 @@ class SettingsPage(Page):
 
         dm_title = QLabel("Device Manager (sesi login lokal)")
         self.body.addWidget(dm_title)
-        self.dm_text = QTextEdit()
+        self.dm_text = _wrap_text_edit(QTextEdit())
         self.dm_text.setReadOnly(True)
         self.dm_text.setMinimumHeight(140)
         self.body.addWidget(self.dm_text)
@@ -1784,7 +1793,7 @@ class AboutPage(Page):
     def __init__(self, window: "MainWindow") -> None:
         super().__init__("About", "")
         self.window = window
-        text = QTextEdit()
+        text = _wrap_text_edit(QTextEdit())
         text.setReadOnly(True)
         text.setHtml(
             f"""

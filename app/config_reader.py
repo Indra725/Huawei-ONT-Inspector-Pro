@@ -314,15 +314,49 @@ def _credential_line(prefix: str, key: str, value: str, context: str) -> str:
     return line
 
 
+# Summary categories, in display order.
+SUMMARY_CATEGORIES = (
+    "WAN Info", "PPPoE Info", "WiFi Info", "Telnet/SSH Info",
+    "Web Admin Info", "Lainnya",
+)
+
+# Non-credential WAN fields worth surfacing in the WAN Info category.
+_WAN_ATTR = re.compile(
+    r"(vlan|connectiontype|servicelist|upstream|wanaccesstype|nat|"
+    r"laninterface|binding|wan.*name|name.*wan)", re.IGNORECASE)
+
+
+def _category(context: str, key: str) -> str:
+    ctx = (context + " " + key).lower()
+    if (_WAN_ATTR.search(key) or key.lower() in ("name", "enable", "method")) \
+            and not _CRED_ATTR.search(key):
+        return "WAN Info"
+    if "pppoe" in ctx or "wanppp" in ctx or (
+            "wan" in ctx and _USER_ATTR.search(key)):
+        return "PPPoE Info"
+    if re.search(r"telnet|ssh|cliuser|clitelnet|maintainaccount|"
+                 r"servicemanage", ctx):
+        return "Telnet/SSH Info"
+    if re.search(r"webuser|web_user|appremotemanage|localuser|"
+                 r"localadmin|x_fh_userinfo|(?<!cli)userinfo", ctx):
+        return "Web Admin Info"
+    if re.search(r"wlan|wifi|ssid|preshared|wep|wps|radius|keypassphrase",
+                 ctx):
+        return "WiFi Info"
+    if "wan" in ctx or _WAN_ATTR.search(key):
+        return "WAN Info"
+    return "Lainnya"
+
+
 def credential_summary(text: str) -> str:
-    """Side-by-side original -> decrypted listing of credential fields."""
-    lines: list[str] = []
+    """Categorised original -> decrypted listing, full file follows."""
+    grouped: dict[str, list[str]] = {name: [] for name in SUMMARY_CATEGORIES}
     seen: set[str] = set()
 
-    def add(line: str) -> None:
+    def add(context: str, key: str, line: str) -> None:
         if line not in seen:
             seen.add(line)
-            lines.append(line)
+            grouped[_category(context, key)].append(line)
 
     # XML-style tags with attributes (Huawei / ZTE / Nokia).
     for tag_match in re.finditer(r"<([A-Za-z0-9_:\.\-]+)([^<>]*)>", text):
@@ -331,12 +365,14 @@ def credential_summary(text: str) -> str:
         attrs += [(k, v) for k, v in
                   re.findall(r"([A-Za-z0-9_:\.\-]+)\s*=\s*'([^']*)'", attr_text)
                   if k not in dict(attrs)]
-        interesting = [(k, v) for k, v in attrs if _CRED_ATTR.search(k)]
-        if not interesting:
-            continue
         context = tag + " " + " ".join(k for k, _v in attrs)
+        interesting = [(k, v) for k, v in attrs
+                       if _CRED_ATTR.search(k) or _WAN_ATTR.search(k)
+                       or ("wan" in context.lower()
+                           and k.lower() in ("name", "enable"))]
         for key, value in interesting:
-            add(_credential_line(f"[{tag}] ", key, value, context))
+            add(context, key,
+                _credential_line(f"[{tag}] ", key, value, context))
 
     # UCI-style options (FiberHome usrconfig) and key=value lines (ZTE).
     section = ""
@@ -351,23 +387,30 @@ def credential_summary(text: str) -> str:
         if not pair:
             continue
         key, value = pair.group(1), pair.group(2)
-        if not _CRED_ATTR.search(key):
+        if not (_CRED_ATTR.search(key) or _WAN_ATTR.search(key)
+                or ("wan" in section.lower()
+                    and key.lower() in ("name", "enable", "method"))):
             continue
         where = f"[{section}] " if section and option else ""
-        add(_credential_line(where, key, value, section + " " + key))
+        add(section + " " + key, key,
+            _credential_line(where, key, value, section + " " + key))
 
-    if not lines:
+    if not any(grouped.values()):
         return ""
-    return ("=== Kredensial terbaca (nilai asli di file -> hasil dekripsi) ===\n"
-            + "\n".join(lines)
-            + "\n=== Isi file lengkap apa adanya ===\n")
+    lines = ["=== Ringkasan Config (nilai asli di file -> hasil dekripsi) ==="]
+    for name in SUMMARY_CATEGORIES:
+        if grouped[name]:
+            lines.append(f"--- {name} ---")
+            lines += grouped[name]
+    lines.append("=== Isi file lengkap apa adanya ===")
+    return "\n".join(lines) + "\n"
 
 
 def _with_credential_summary(document: ConfigDocument) -> ConfigDocument:
     if document.brand == "Windows PE":
         return document
     summary = credential_summary(document.text)
-    if summary and not document.text.startswith("=== Kredensial terbaca"):
+    if summary and not document.text.startswith("=== Ringkasan Config"):
         document.text = summary + document.text
     return document
 

@@ -327,3 +327,60 @@ def test_huawei_dollar2_long_multiblock_and_double_dollar_terminator():
             break
     else:  # pragma: no cover - deterministic fixture search
         raise AssertionError("no $$ fixture found")
+
+
+def test_summary_categories_wan_pppoe_wifi_telnet_web():
+    xml = (
+        '<InternetGatewayDevice>'
+        '<WANPPPConnection Name="1_INTERNET_R_VID_200" VLANID="200" '
+        'ConnectionType="IP_Routed" Username="pelanggan01" '
+        'Password="sandi-pppoe"/>'
+        '<WLANConfigurationInstance SSID="rumah" PreSharedKey="sandi-wifi"/>'
+        '<X_HW_CLIUserInfoInstance Username="root" Userpassword="sandi-cli"/>'
+        '<X_HW_WebUserInfoInstance UserName="telecomadmin" '
+        'Password="sandi-web"/>'
+        '<ManagementServer ConnectionRequestPassword="sandi-tr069"/>'
+        '</InternetGatewayDevice>'
+    ).encode()
+    doc = read_config(xml, name="hw_ctree.xml", brand="huawei")
+    text = doc.text
+    for header in ("--- WAN Info ---", "--- PPPoE Info ---",
+                   "--- WiFi Info ---", "--- Telnet/SSH Info ---",
+                   "--- Web Admin Info ---", "--- Lainnya ---"):
+        assert header in text
+    # Category order and membership.
+    assert text.index("--- WAN Info ---") < text.index("VLANID = 200") \
+        < text.index("--- PPPoE Info ---") \
+        < text.index("Username = pelanggan01") \
+        < text.index("--- WiFi Info ---") < text.index("SSID = rumah") \
+        < text.index("--- Telnet/SSH Info ---") \
+        < text.index("Userpassword = sandi-cli") \
+        < text.index("--- Web Admin Info ---") \
+        < text.index("UserName = telecomadmin") \
+        < text.index("--- Lainnya ---") \
+        < text.index("ConnectionRequestPassword = sandi-tr069") \
+        < text.index("=== Isi file lengkap apa adanya ===")
+    # Full file still follows the summary.
+    assert "<WANPPPConnection" in text
+
+
+def test_summary_categories_fiberhome_uci():
+    uci = (
+        "config interface 'InternetGatewayDevice__WANDevice__1__"
+        "WANConnectionDevice__2__WANPPPConnection__1__'\n"
+        "\toption VLANID '200'\n"
+        "\toption ConnectionType 'IP_Routed'\n"
+        "\toption Username 'pelanggan02'\n"
+        "\toption Password 'sandi-pppoe'\n"
+        "config interface 'InternetGatewayDevice__DeviceInfo__"
+        "X_FH_ServiceManage__'\n"
+        "\toption SshUserName 'sshuser'\n"
+        "\toption SshPassword 'sandi-ssh'\n"
+    ).encode()
+    doc = read_config(uci, name="usrconfig_conf", brand="fiberhome")
+    text = doc.text
+    assert text.index("--- WAN Info ---") < text.index("VLANID = 200") \
+        < text.index("--- PPPoE Info ---") \
+        < text.index("Username = pelanggan02") \
+        < text.index("--- Telnet/SSH Info ---") \
+        < text.index("SshUserName = sshuser")

@@ -258,10 +258,12 @@ def _text_box(parent: tk.Misc, height: int = 14) -> tk.Text:
         highlightthickness=1,
         highlightbackground=PALETTE["border"],
         font=("Consolas", 10),
-        wrap="word",
+        wrap="char",  # break long unspaced tokens too
     )
     scroll = tk.Scrollbar(frame, command=box.yview)
-    box.configure(yscrollcommand=scroll.set)
+    hscroll = tk.Scrollbar(frame, orient="horizontal", command=box.xview)
+    box.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
+    hscroll.pack(side="bottom", fill="x")
     box.pack(side="left", fill="both", expand=True)
     scroll.pack(side="right", fill="y")
 

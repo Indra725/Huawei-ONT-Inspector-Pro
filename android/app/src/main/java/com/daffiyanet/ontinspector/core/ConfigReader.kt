@@ -283,11 +283,39 @@ object ConfigReader {
         return null
     }
 
+    // Summary categories, in display order.
+    private val summaryCategories = listOf(
+        "WAN Info", "PPPoE Info", "WiFi Info", "Telnet/SSH Info",
+        "Web Admin Info", "Lainnya"
+    )
+    private val wanAttr = Regex(
+        "(vlan|connectiontype|servicelist|upstream|wanaccesstype|nat|" +
+            "laninterface|binding|wan.*name|name.*wan)",
+        RegexOption.IGNORE_CASE)
+
+    private fun category(context: String, key: String): String {
+        val ctx = (context + " " + key).lowercase()
+        if ((wanAttr.containsMatchIn(key) ||
+                key.lowercase() in listOf("name", "enable", "method")) &&
+            !credAttr.containsMatchIn(key)) return "WAN Info"
+        if ("pppoe" in ctx || "wanppp" in ctx ||
+            ("wan" in ctx && userAttr.containsMatchIn(key))) return "PPPoE Info"
+        if (Regex("telnet|ssh|cliuser|clitelnet|maintainaccount|servicemanage")
+                .containsMatchIn(ctx)) return "Telnet/SSH Info"
+        if (Regex("webuser|web_user|appremotemanage|localuser|localadmin|" +
+                "x_fh_userinfo|(?<!cli)userinfo").containsMatchIn(ctx))
+            return "Web Admin Info"
+        if (Regex("wlan|wifi|ssid|preshared|wep|wps|radius|keypassphrase")
+                .containsMatchIn(ctx)) return "WiFi Info"
+        if ("wan" in ctx || wanAttr.containsMatchIn(key)) return "WAN Info"
+        return "Lainnya"
+    }
+
     fun credentialSummary(text: String): String {
-        val lines = mutableListOf<String>()
+        val grouped = summaryCategories.associateWith { mutableListOf<String>() }
         val seen = mutableSetOf<String>()
-        fun add(line: String) {
-            if (seen.add(line)) lines += line
+        fun add(context: String, key: String, line: String) {
+            if (seen.add(line)) grouped.getValue(category(context, key)) += line
         }
         fun credLine(prefix: String, key: String, value: String, context: String): String {
             var line = "$prefix$key = $value"
@@ -315,11 +343,14 @@ object ConfigReader {
                 .findAll(attrText).map { it.groupValues[1] to it.groupValues[2] }.toList() +
                 Regex("([A-Za-z0-9_:\\.-]+)\\s*=\\s*'([^']*)'")
                     .findAll(attrText).map { it.groupValues[1] to it.groupValues[2] }.toList()
-            val interesting = attrs.filter { credAttr.containsMatchIn(it.first) }
-            if (interesting.isEmpty()) continue
             val context = tag + " " + attrs.joinToString(" ") { it.first }
+            val interesting = attrs.filter { (k, _) ->
+                credAttr.containsMatchIn(k) || wanAttr.containsMatchIn(k) ||
+                    ("wan" in context.lowercase() &&
+                        k.lowercase() in listOf("name", "enable"))
+            }
             for ((key, value) in interesting) {
-                add(credLine("[$tag] ", key, value, context))
+                add(context, key, credLine("[$tag] ", key, value, context))
             }
         }
         // UCI options (FiberHome) and key=value lines (ZTE).
@@ -337,21 +368,31 @@ object ConfigReader {
                 .matchEntire(stripped) ?: continue
             val key = pair.groupValues[1]
             val value = pair.groupValues[2]
-            if (!credAttr.containsMatchIn(key)) continue
+            if (!(credAttr.containsMatchIn(key) || wanAttr.containsMatchIn(key) ||
+                    ("wan" in section.lowercase() &&
+                        key.lowercase() in listOf("name", "enable", "method")))) continue
             val where = if (section.isNotEmpty() && option != null) "[$section] " else ""
-            add(credLine(where, key, value, "$section $key"))
+            add("$section $key", key, credLine(where, key, value, "$section $key"))
         }
-        if (lines.isEmpty()) return ""
-        return "=== Kredensial terbaca (nilai asli di file -> hasil dekripsi) ===\n" +
-            lines.joinToString("\n") +
-            "\n=== Isi file lengkap apa adanya ===\n"
+        if (grouped.values.all { it.isEmpty() }) return ""
+        val lines = mutableListOf(
+            "=== Ringkasan Config (nilai asli di file -> hasil dekripsi) ===")
+        for (name in summaryCategories) {
+            val items = grouped.getValue(name)
+            if (items.isNotEmpty()) {
+                lines += "--- $name ---"
+                lines += items
+            }
+        }
+        lines += "=== Isi file lengkap apa adanya ==="
+        return lines.joinToString("\n") + "\n"
     }
 
     private fun withCredentialSummary(doc: Document): Document {
         if (doc.brand == "Windows PE") return doc
         val summary = credentialSummary(doc.text)
         return if (summary.isNotEmpty() &&
-            !doc.text.startsWith("=== Kredensial terbaca")) {
+            !doc.text.startsWith("=== Ringkasan Config")) {
             doc.copy(text = summary + doc.text)
         } else doc
     }

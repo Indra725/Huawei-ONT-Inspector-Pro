@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,6 +72,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -110,7 +113,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
-private const val APP_VERSION = "1.7.0"
+private const val APP_VERSION = "1.7.1"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
@@ -222,10 +225,10 @@ fun InspectorApp() {
         drawerState = drawer,
         drawerContent = {
             ModalDrawerSheet(
-                modifier = Modifier.width(300.dp),
+                modifier = Modifier.width(320.dp),
                 drawerContainerColor = BgAlt
             ) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Logo()
                         Spacer(Modifier.width(12.dp))
@@ -238,7 +241,7 @@ fun InspectorApp() {
                     Spacer(Modifier.height(18.dp))
                     NAV.forEachIndexed { i, title ->
                         NavigationDrawerItem(
-                            label = { Text(title, fontWeight = if (page == i) FontWeight.Bold else FontWeight.Normal) },
+                            label = { Text(title, fontSize = 15.sp, softWrap = true, overflow = TextOverflow.Visible, fontWeight = if (page == i) FontWeight.Bold else FontWeight.Normal) },
                             selected = page == i,
                             onClick = { page = i; scope.launch { drawer.close() } },
                             shape = RoundedCornerShape(10.dp),
@@ -295,8 +298,8 @@ fun InspectorApp() {
                             Logo(Modifier.size(34.dp))
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text(NAV[page], fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text("Universal ONT Inspector Pro", color = InkDim, fontSize = 12.sp)
+                                Text(NAV[page], fontSize = 17.sp, softWrap = true, overflow = TextOverflow.Visible, fontWeight = FontWeight.Bold)
+                                Text("Universal ONT Inspector Pro", color = InkDim, fontSize = 12.sp, softWrap = true)
                             }
                         }
                     },
@@ -469,7 +472,7 @@ fun PanelCard(title: String, content: @Composable () -> Unit) {
         border = androidx.compose.foundation.BorderStroke(1.dp, Border)
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, color = Cyan, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = Cyan, fontSize = 16.sp, softWrap = true, fontWeight = FontWeight.Bold)
             content()
         }
     }
@@ -509,20 +512,34 @@ fun Field(
 }
 
 @Composable
-fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun PrimaryButton(
+    text: String, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
     Button(
-        onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
+        onClick, enabled = enabled, modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
-    ) { Text(text, fontWeight = FontWeight.Bold) }
+    ) {
+        Text(text, fontWeight = FontWeight.Bold, softWrap = true,
+            textAlign = TextAlign.Center, overflow = TextOverflow.Visible)
+    }
 }
 
 @Composable
-fun GhostButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun GhostButton(
+    text: String, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
     OutlinedButton(
-        onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
+        onClick, enabled = enabled, modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, Border),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan)
-    ) { Text(text, fontWeight = FontWeight.Bold) }
+    ) {
+        Text(text, fontWeight = FontWeight.Bold, softWrap = true,
+            textAlign = TextAlign.Center, overflow = TextOverflow.Visible)
+    }
 }
 
 /** Blok terakhir output terminal: mulai dari perintah "$ ..." terakhir. */
@@ -544,12 +561,15 @@ fun OutputCard(text: String, showCopyButtons: Boolean = true) {
     ) {
         Column(Modifier.padding(14.dp)) {
             if (showCopyButtons) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GhostButton("SALIN OUTPUT") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GhostButton("SALIN OUTPUT", modifier = Modifier.weight(1f)) {
                         clipboard.setText(AnnotatedString(text))
                         copied = "Seluruh output tersalin."
                     }
-                    GhostButton("SALIN BLOK TERAKHIR") {
+                    GhostButton("SALIN BLOK TERAKHIR", modifier = Modifier.weight(1f)) {
                         clipboard.setText(AnnotatedString(lastOutputBlock(text)))
                         copied = "Blok terakhir tersalin."
                     }
@@ -559,12 +579,22 @@ fun OutputCard(text: String, showCopyButtons: Boolean = true) {
                 Spacer(Modifier.height(8.dp))
             }
             SelectionContainer {
-                Text(
-                    text, color = Color(0xFFCFE3FF),
-                    modifier = Modifier.heightIn(max = 440.dp)
-                        .verticalScroll(rememberScrollState()),
-                    fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp
-                )
+                // softWrap breaks even unspaced tokens ($2..., hex) so
+                // nothing is clipped horizontally; vertical scroll for
+                // long output, horizontal scroll as a fallback.
+                Box(
+                    Modifier.heightIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text, color = Color(0xFFCFE3FF),
+                        modifier = Modifier.fillMaxWidth(),
+                        softWrap = true, overflow = TextOverflow.Visible,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp, lineHeight = 19.sp
+                    )
+                }
             }
         }
     }
@@ -573,8 +603,9 @@ fun OutputCard(text: String, showCopyButtons: Boolean = true) {
 @Composable
 fun PageTitle(title: String, subtitle: String) {
     Column {
-        Text(title, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = InkDim, fontSize = 14.sp)
+        Text(title, color = Ink, fontSize = 26.sp, softWrap = true,
+            overflow = TextOverflow.Visible, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = InkDim, fontSize = 14.sp, softWrap = true)
     }
 }
 
