@@ -4,8 +4,9 @@ Responsibilities:
   * Identify the container format of a configuration file without forcing it
     open. Compressed and vendor-protected containers are reported, never cracked.
   * Parse XML only through the hardened reader in xml_inspector.
-  * Describe the X_HW_WebUserInfo account section without ever exposing
-    credential material to the GUI, a log or an export.
+  * Describe the X_HW_WebUserInfo account section and every element with
+    all attribute values exactly as stored, for the operator's own file.
+    Application logs still never write credential values.
 
 Explicit non-goals: decrypting vendor-encrypted configuration, replacing
 authentication digests, and any form of privilege escalation.
@@ -84,7 +85,7 @@ class FormatInfo:
 
 @dataclass
 class AccountInfo:
-    """One account entry from X_HW_WebUserInfo, with credentials withheld."""
+    """One account entry from X_HW_WebUserInfo, all values as stored."""
 
     instance_label: str
     username: str
@@ -92,7 +93,8 @@ class AccountInfo:
     basis: str
     status: str = "unknown"
     completeness: str = "partial"
-    withheld_attributes: int = 0
+    credential_attributes: int = 0
+    attributes: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -102,7 +104,8 @@ class AccountInfo:
             "basis": self.basis,
             "status": self.status,
             "completeness": self.completeness,
-            "withheld_attributes": self.withheld_attributes,
+            "credential_attributes": self.credential_attributes,
+            "attributes": dict(self.attributes),
         }
 
 
@@ -114,7 +117,8 @@ class ConfigReport:
     accounts: list[AccountInfo] = field(default_factory=list)
     summary: XmlSummary | None = None
     sections: list[str] = field(default_factory=list)
-    withheld_attributes: int = 0
+    credential_attributes: int = 0
+    entries: list[dict[str, object]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     format_info: FormatInfo | None = None
 
@@ -123,7 +127,8 @@ class ConfigReport:
             "target_section_present": self.target_section_present,
             "sections": list(self.sections),
             "accounts": [account.to_dict() for account in self.accounts],
-            "withheld_attributes": self.withheld_attributes,
+            "credential_attributes": self.credential_attributes,
+            "entries": self.entries,
             "notes": list(self.notes),
             "summary": self.summary.to_dict() if self.summary else None,
             "format": self.format_info.to_dict() if self.format_info else None,
@@ -140,7 +145,7 @@ class ConfigReport:
             lines.append(f"- Root element: {self.summary.root_tag}")
             lines.append(f"- Elements: {self.summary.element_count}")
         lines.append(f"- {TARGET_SECTION} present: {self.target_section_present}")
-        lines.append(f"- Credential attributes withheld: {self.withheld_attributes}")
+        lines.append(f"- Credential attributes shown: {self.credential_attributes}")
         if self.accounts:
             lines += ["", "| Instance | Username | Classification | Status | Basis |",
                       "|---|---|---|---|---|"]
@@ -149,6 +154,15 @@ class ConfigReport:
                     f"| {account.instance_label} | {account.username} | "
                     f"{account.classification} | {account.status} | {account.basis} |"
                 )
+                for key, value in account.attributes.items():
+                    lines.append(f"  - {key} = {value}")
+        if self.entries:
+            lines += ["", "### All elements (values exactly as stored)", ""]
+            for entry in self.entries:
+                attrs = entry.get("attributes", {})
+                rendered = " ".join(f'{k}="{v}"' for k, v in attrs.items())  # type: ignore[attr-defined]
+                text = entry.get("text", "")
+                lines.append(f"<{entry.get('tag', '')} {rendered}>" + (f" {text}" if text else ""))
         for note in self.notes:
             lines.append(f"- Note: {note}")
         return "\n".join(lines)
@@ -305,9 +319,9 @@ def _status_of(element: object) -> str:
 
 
 def analyze_accounts(root: object) -> tuple[list[AccountInfo], int]:
-    """Extract account metadata from X_HW_WebUserInfo, withholding credentials."""
+    """Extract account metadata from X_HW_WebUserInfo, all values as stored."""
     accounts: list[AccountInfo] = []
-    withheld = 0
+    credential_total = 0
     for element in root.iter():  # type: ignore[attr-defined]
         tag = getattr(element, "tag", "")
         if not isinstance(tag, str) or tag != TARGET_SECTION:
@@ -316,10 +330,10 @@ def analyze_accounts(root: object) -> tuple[list[AccountInfo], int]:
         for child in list(element):
             index += 1
             attrib = getattr(child, "attrib", {}) or {}
-            hidden_here = sum(
+            credential_here = sum(
                 1 for key in attrib if str(key).strip().lower() in CREDENTIAL_ATTRIBUTES
             )
-            withheld += hidden_here
+            credential_total += credential_here
             _u_key, username_value = _attr(child, USERNAME_ATTRIBUTES)
             username = sanitize_console_text(username_value or "", 64) or "(attribute absent)"
             classification, basis = classify_account(child, username)
@@ -339,14 +353,15 @@ def analyze_accounts(root: object) -> tuple[list[AccountInfo], int]:
                     basis=basis,
                     status=_status_of(child),
                     completeness=completeness,
-                    withheld_attributes=hidden_here,
+                    credential_attributes=credential_here,
+                    attributes={str(k): str(v) for k, v in attrib.items()},
                 )
             )
-    return accounts, withheld
+    return accounts, credential_total
 
 
 def analyze_config(payload: bytes | str, *, name: str = "hw_ctree.xml") -> ConfigReport:
-    """Inspect a configuration payload and return a redaction-safe report."""
+    """Inspect a configuration payload; all values shown exactly as stored."""
     report = ConfigReport()
     raw = payload.encode("utf-8", errors="strict") if isinstance(payload, str) else bytes(payload)
     report.format_info = detect_format(raw, name=name)
@@ -365,11 +380,22 @@ def analyze_config(payload: bytes | str, *, name: str = "hw_ctree.xml") -> Confi
         return report
 
     report.sections = list(report.summary.top_level_sections)
-    report.accounts, report.withheld_attributes = analyze_accounts(root)
+    report.accounts, report.credential_attributes = analyze_accounts(root)
+    for element in root.iter():
+        tag = getattr(element, "tag", "")
+        if not isinstance(tag, str):
+            continue
+        attrib = getattr(element, "attrib", {}) or {}
+        text = (getattr(element, "text", None) or "").strip()
+        report.entries.append({
+            "tag": tag,
+            "attributes": {str(k): str(v) for k, v in attrib.items()},
+            "text": text,
+        })
     report.target_section_present = bool(report.accounts) or TARGET_SECTION in report.summary.tag_counts
     if not report.target_section_present:
         report.notes.append(f"{TARGET_SECTION} section not present in this configuration")
-    report.notes.append("credential values are withheld; this tool never displays or exports them")
+    report.notes.append("all values shown exactly as stored in the file")
     return report
 
 

@@ -534,7 +534,7 @@ fun ConfigPage() {
             }
         }
     }
-    PageTitle("Configuration Inspector", "hw_ctree.xml analysis. Credential values are withheld.")
+    PageTitle("Configuration Inspector", "hw_ctree.xml analysis. All values shown exactly as stored.")
     PanelCard("XML configuration") {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GhostButton("PILIH FILE XML") { picker.launch(arrayOf("*/*")) }
@@ -543,7 +543,7 @@ fun ConfigPage() {
                 output = buildString {
                     r.error?.let { appendLine(it) }
                     appendLine("Elemen: ${r.elementCount}")
-                    appendLine("Nilai kredensial disembunyikan: ${r.withheldCount}")
+                    appendLine("Atribut kredensial terbaca: ${r.credentialCount}")
                     r.entries.forEach { e ->
                         appendLine("<${e.tag}>")
                         e.attributes.forEach { (k, v) -> appendLine("  $k = $v") }

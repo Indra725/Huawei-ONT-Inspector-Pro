@@ -101,25 +101,26 @@ def test_analyze_config_extracts_accounts(sample_ctree_xml: str) -> None:
 
     assert unknown.classification == "Unknown Account"
     assert "unverified" in unknown.basis
-    assert unknown.withheld_attributes == 2
+    assert unknown.credential_attributes == 2
 
 
-def test_analyze_config_counts_withheld_attributes_case_insensitively(
+def test_analyze_config_counts_credential_attributes_case_insensitively(
     sample_ctree_xml: str,
 ) -> None:
     report = analyze_config(sample_ctree_xml)
-    assert report.withheld_attributes == 4
+    assert report.credential_attributes == 4
 
 
-def test_analyze_config_never_exposes_credential_values(sample_ctree_xml: str) -> None:
+def test_analyze_config_shows_all_values_exactly(sample_ctree_xml: str) -> None:
     report = analyze_config(sample_ctree_xml)
     serialised = json.dumps(report.to_dict())
     markdown = report.to_markdown()
     for rendered in (serialised, markdown):
-        assert SECRET_VALUE not in rendered
-        assert SALT_VALUE not in rendered
+        assert SECRET_VALUE in rendered
+        assert SALT_VALUE in rendered
     assert "telecomadmin" in markdown
-    assert "credential" in markdown.lower()
+    assert report.entries
+    assert any(SECRET_VALUE in str(e) for e in report.entries)
 
 
 def test_analyze_config_reports_non_readable_container() -> None:
@@ -144,9 +145,9 @@ def test_analyze_config_reports_absent_section() -> None:
 
 
 def test_analyze_accounts_without_target_section() -> None:
-    accounts, withheld = analyze_accounts(load_safe("<root><Other/></root>"))
+    accounts, credential_total = analyze_accounts(load_safe("<root><Other/></root>"))
     assert accounts == []
-    assert withheld == 0
+    assert credential_total == 0
 
 
 # ------------------------------------------------------------ classification

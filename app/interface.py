@@ -636,7 +636,7 @@ class ConfigPage(Page):
         super().__init__(
             "Configuration Inspector",
             "Inspect a configuration you are authorised to read. A backup is created "
-            "before analysis, and credential attributes are withheld from every view.",
+            "before analysis. All values are shown exactly as stored in the file.",
         )
         self.window = window
         self.payload: bytes | None = None
@@ -680,7 +680,7 @@ class ConfigPage(Page):
         self.accounts = _make_table(
             ["Instance", "Username", "Classification", "Status", "Completeness", "Basis"]
         )
-        self.body.addWidget(QLabel(f"{TARGET_SECTION} accounts (credential attributes withheld)"))
+        self.body.addWidget(QLabel(f"{TARGET_SECTION} accounts (all values as stored)"))
         self.body.addWidget(self.accounts, 1)
 
         self.body.addWidget(QLabel(describe_backup_requirement()))
@@ -798,7 +798,15 @@ class ConfigPage(Page):
             )
         for note in report.notes:
             self._append(f"note: {note}")
-        self._append(f"credential attributes withheld: {report.withheld_attributes}")
+        self._append(f"credential attributes shown: {report.credential_attributes}")
+        for account in report.accounts:
+            for key, value in account.attributes.items():
+                self._append(f"{account.username} {key} = {value}")
+        self._append("--- all elements (values exactly as stored) ---")
+        for entry in report.entries:
+            attrs = " ".join(f'{k}="{v}"' for k, v in entry.get("attributes", {}).items())
+            text = entry.get("text", "")
+            self._append(f"<{entry.get('tag', '')} {attrs}>" + (f" {text}" if text else ""))
 
         _fill_table(
             self.accounts,
@@ -1383,7 +1391,7 @@ class AboutPage(Page):
             <ul>
               <li>No credential bypass, digest replacement or privilege escalation.</li>
               <li>Credentials are held in memory only and cleared after use.</li>
-              <li>Configuration credential attributes are withheld from every view and export.</li>
+              <li>Configuration values are shown exactly as stored in your file; logs never write credentials.</li>
               <li>Vendor-encrypted or compressed configuration containers are reported, not cracked.</li>
               <li>Restore stages a verified copy; the device and existing files are never overwritten.</li>
             </ul>

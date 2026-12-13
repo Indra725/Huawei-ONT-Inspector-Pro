@@ -21,15 +21,15 @@ class CoreTest {
     }
 
     @Test
-    fun xmlWithholdsCredentials() {
+    fun xmlShowsAllValuesExactly() {
         val xml = """<InternetGatewayDevice><User UserName="root" Password="secret123"/>""" +
             """<WLAN SSID="affiya" PreSharedKey="wifi-secret"/></InternetGatewayDevice>"""
         val report = XmlAnalyzer.analyze(xml)
         assertNull(report.error)
-        assertEquals(2, report.withheldCount)
+        assertEquals(2, report.credentialCount)
         val rendered = report.entries.joinToString { it.attributes.values.joinToString() }
-        assertTrue("secret123" !in rendered)
-        assertTrue("wifi-secret" !in rendered)
+        assertTrue("secret123" in rendered)
+        assertTrue("wifi-secret" in rendered)
         assertTrue("affiya" in rendered)
     }
 

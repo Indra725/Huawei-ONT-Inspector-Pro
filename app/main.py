@@ -100,7 +100,7 @@ def run_self_test() -> int:
         unsafe_blocked = False
     record("XXE/DOCTYPE rejected", unsafe_blocked)
 
-    # 5. Configuration analysis must find the account section and withhold secrets.
+    # 5. Configuration analysis must find the account section and show all values.
     sample = (
         '<?xml version="1.0"?><InternetGatewayDevice>'
         "<X_HW_WebUserInfo>"
@@ -111,9 +111,9 @@ def run_self_test() -> int:
     )
     report = config_analyzer.analyze_config(sample)
     record(
-        "config analysis withholds credentials",
-        report.target_section_present and report.withheld_attributes == 1,
-        f"withheld={report.withheld_attributes}",
+        "config analysis shows all values",
+        report.target_section_present and report.credential_attributes == 1,
+        f"credentials={report.credential_attributes}",
     )
 
     # 6. Backup integrity round-trip.

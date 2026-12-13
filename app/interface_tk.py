@@ -252,10 +252,11 @@ def _text_box(parent: tk.Misc, height: int = 14) -> tk.Text:
     return box
 
 
-def _set_text(box: tk.Text, text: str) -> None:
+def _set_text(box: tk.Text, text: str, *, show_all: bool = False) -> None:
     box.configure(state="normal")
     box.delete("1.0", "end")
-    box.insert("1.0", redact(sanitize_console_text(text, 200_000)))
+    cleaned = sanitize_console_text(text, 2_000_000)
+    box.insert("1.0", cleaned if show_all else redact(cleaned))
     box.configure(state="disabled")
 
 
@@ -689,7 +690,7 @@ class MainWindowTk(tk.Tk):
     # ------------------------------------------------------------- config
     def _page_config(self, parent: tk.Misc) -> Page:
         page = Page(parent, "Configuration Inspector",
-                    "Credential values are withheld; this tool never displays or exports them.")
+                    "All values are shown exactly as stored in the file.")
         _label(page, describe_backup_requirement(), dim=True, size=9).pack(
             anchor="w", padx=12)
         buttons = tk.Frame(page, bg=PALETTE["bg"])
@@ -728,7 +729,7 @@ class MainWindowTk(tk.Tk):
         def work() -> str:
             return analyze_config(payload, name=name).to_markdown()
 
-        self.run_async(work, lambda text: _set_text(self.config_box, text),
+        self.run_async(work, lambda text: _set_text(self.config_box, text, show_all=True),
                        lambda m: messagebox.showerror(APP_NAME, m))
 
     def _config_backup(self) -> None:
