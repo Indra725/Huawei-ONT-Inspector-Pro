@@ -11,8 +11,9 @@ Security posture (identical to the Qt edition):
   * Credentials are entered manually by the operator, used once for the
     login attempt, then wiped from the entry field.  They are never stored
     on disk, never written to logs, and never shown in reports.
-  * Only read-only commands may be sent to the device; anything else is
-    refused locally before it reaches the socket.
+  * Full manual terminal: after login with the operator's own credentials,
+    any line typed is sent exactly as typed (like Termux). The automatic
+    identification scan remains read-only.
   * No credential bypass, no hash replacement, no privilege escalation.
 """
 
@@ -95,6 +96,43 @@ def is_read_only_command(command: str) -> bool:
     if lowered in _READ_ONLY_EXACT:
         return True
     return lowered.startswith(_READ_ONLY_PREFIXES)
+
+
+# --------------------------------------------------------------------------- #
+# Full manual terminal (like Termux)
+# --------------------------------------------------------------------------- #
+_PROMPT_NEEDLES = (b"WAP>", b"WAP#", b"WAP(Dopra Linux)", b"#", b">", b"$")
+
+
+def send_terminal_line(client: Any, line: str, timeout: float = 10.0) -> str:
+    """Send any line the operator typed, exactly as typed, after manual login.
+
+    No read-only filtering: the operator's own credentials, their device,
+    their command. Output is returned as-is (sanitised only for display).
+    An empty line sends a bare Enter for interactive prompts/sub-menus.
+    """
+    if "\x00" in line:
+        raise ValidationError("command must not contain NUL")
+    with client._lock:  # same lock execute() uses; core module unchanged
+        if client._sock is None or not client.session.authenticated:
+            raise TelnetError("not authenticated")
+        client._buffer.clear()
+        client._send(line.encode("utf-8") + b"\r\n")
+        _index, text = client.wait_for(_PROMPT_NEEDLES, timeout)
+        client._buffer.clear()
+    return sanitize_console_text(text, 200_000)
+
+
+def send_ctrl_c(client: Any, timeout: float = 5.0) -> str:
+    """Send Ctrl-C (0x03) to interrupt a running command; return output."""
+    with client._lock:
+        if client._sock is None or not client.session.authenticated:
+            raise TelnetError("not authenticated")
+        client._buffer.clear()
+        client._send(b"\x03")
+        _index, text = client.wait_for(_PROMPT_NEEDLES, timeout)
+        client._buffer.clear()
+    return sanitize_console_text(text, 200_000)
 
 
 # --------------------------------------------------------------------------- #
@@ -477,14 +515,15 @@ class MainWindowTk(tk.Tk):
 
         cmd_row = tk.Frame(page, bg=PALETTE["bg"])
         cmd_row.pack(fill="x", padx=12, pady=4)
-        _label(cmd_row, "Read-only command", dim=True).pack(side="left")
+        _label(cmd_row, "Terminal command", dim=True).pack(side="left")
         self.var_command = tk.StringVar(value="display version")
         entry = _entry(cmd_row, self.var_command, width=44)
         entry.pack(side="left", padx=10)
         entry.bind("<Return>", lambda _e: self._telnet_send())
         _button(cmd_row, "Send", self._telnet_send).pack(side="left")
-        _label(page, "Only display/show/get/cat /proc/cat /etc/ping/help commands are sent; "
-                     "anything else is refused locally.", dim=True, size=9).pack(
+        _button(cmd_row, "Ctrl-C", self._telnet_ctrl_c).pack(side="left", padx=3)
+        _label(page, "Full terminal: any command you type is sent exactly as typed "
+                     "after manual login. Changing commands really run on the device.", dim=True, size=9).pack(
             anchor="w", padx=12)
         self.telnet_log = _text_box(page, height=13)
         return page
@@ -579,29 +618,34 @@ class MainWindowTk(tk.Tk):
                        lambda m: _append_text(self.telnet_log, f"Rescan failed: {m}\n"))
 
     def _telnet_send(self) -> None:
-        command = self.var_command.get().strip()
-        if not is_read_only_command(command):
-            messagebox.showwarning(
-                APP_NAME,
-                "Refused: only read-only commands (display/show/get/cat /proc/"
-                "cat /etc/ping/help) may be sent from this interface.",
-            )
-            return
+        command = self.var_command.get()
         if self.client is None or not self.client.session.authenticated:
             messagebox.showinfo(APP_NAME, "Connect and log in first.")
             return
         client = self.client
+        self.var_command.set("")
         _append_text(self.telnet_log, f"\n> {command}\n")
 
-        def work() -> CommandResult:
-            return client.execute(command)
+        def work() -> str:
+            return send_terminal_line(client, command)
 
-        def done(result: CommandResult) -> None:
-            self.command_results.append(result)
-            _append_text(self.telnet_log, f"{result.output}\n")
+        def done(output: str) -> None:
+            _append_text(self.telnet_log, f"{output}\n")
 
         self.run_async(work, done,
                        lambda m: _append_text(self.telnet_log, f"Command failed: {m}\n"))
+
+    def _telnet_ctrl_c(self) -> None:
+        if self.client is None or not self.client.session.authenticated:
+            messagebox.showinfo(APP_NAME, "Connect and log in first.")
+            return
+        client = self.client
+        _append_text(self.telnet_log, "\n^C\n")
+        self.run_async(
+            lambda: send_ctrl_c(client),
+            lambda output: _append_text(self.telnet_log, f"{output}\n"),
+            lambda m: _append_text(self.telnet_log, f"Ctrl-C failed: {m}\n"),
+        )
 
     def _telnet_disconnect(self) -> None:
         if self.client is not None:
@@ -1083,7 +1127,7 @@ f"\nCompare: {verdict} - {result.note}\n",
             "- Read-only inspection plus explicit, operator-approved backups.\n"
             "- Manual authorized credentials only; used once, never stored "
             "or logged.\n"
-            "- Only read-only commands are sent to the device.\n"
+            "- Full manual terminal after login; typed commands run as typed.\n"
             "- No credential bypass, no hash replacement, no privilege "
             "escalation.\n"
             "- Unknown device fields are reported as NOT AVAILABLE / "
@@ -1109,4 +1153,4 @@ def run_tk() -> int:
 
 
 __all__ = ["NAV_ENTRIES", "MainWindowTk", "create_application_tk", "run_tk",
-           "is_read_only_command", "TkSettings"]
+           "is_read_only_command", "send_terminal_line", "send_ctrl_c", "TkSettings"]

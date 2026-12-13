@@ -81,6 +81,43 @@ from .theme import PALETTE, STYLESHEET, chip_style
 
 _log = get_logger("gui")
 
+# --------------------------------------------------------------------------- #
+# Full manual terminal (like Termux)
+# --------------------------------------------------------------------------- #
+_PROMPT_NEEDLES = (b"WAP>", b"WAP#", b"WAP(Dopra Linux)", b"#", b">", b"$")
+
+
+def send_terminal_line(client: Any, line: str, timeout: float = 10.0) -> str:
+    """Send any line the operator typed, exactly as typed, after manual login.
+
+    No read-only filtering: the operator's own credentials, their device,
+    their command. Output is returned as-is (sanitised only for display).
+    An empty line sends a bare Enter for interactive prompts/sub-menus.
+    """
+    if "\x00" in line:
+        raise ValidationError("command must not contain NUL")
+    with client._lock:  # same lock execute() uses; core module unchanged
+        if client._sock is None or not client.session.authenticated:
+            raise TelnetError("not authenticated")
+        client._buffer.clear()
+        client._send(line.encode("utf-8") + b"\r\n")
+        _index, text = client.wait_for(_PROMPT_NEEDLES, timeout)
+        client._buffer.clear()
+    return sanitize_console_text(text, 200_000)
+
+
+def send_ctrl_c(client: Any, timeout: float = 5.0) -> str:
+    """Send Ctrl-C (0x03) to interrupt a running command; return output."""
+    with client._lock:
+        if client._sock is None or not client.session.authenticated:
+            raise TelnetError("not authenticated")
+        client._buffer.clear()
+        client._send(b"\x03")
+        _index, text = client.wait_for(_PROMPT_NEEDLES, timeout)
+        client._buffer.clear()
+    return sanitize_console_text(text, 200_000)
+
+
 NAV_ENTRIES = (
     "Dashboard",
     "Telnet Manager",
@@ -368,12 +405,15 @@ class TelnetPage(Page):
 
         command_row = QHBoxLayout()
         self.command = QLineEdit()
-        self.command.setPlaceholderText("read-only command, e.g. display version")
+        self.command.setPlaceholderText("terminal: type any command, e.g. display version")
         self.command.returnPressed.connect(self.send_command)
         self.send_button = QPushButton("Send")
         self.send_button.clicked.connect(self.send_command)
+        self.ctrl_c_button = QPushButton("Ctrl-C")
+        self.ctrl_c_button.clicked.connect(self.send_ctrl_c_clicked)
         command_row.addWidget(self.command, 1)
         command_row.addWidget(self.send_button)
+        command_row.addWidget(self.ctrl_c_button)
         self.body.addLayout(command_row)
 
     # ------------------------------------------------------------- behaviour
@@ -500,24 +540,33 @@ class TelnetPage(Page):
         self.window.run_task(work, done, self._on_failed)
 
     def send_command(self) -> None:
-        text = self.command.text().strip()
+        text = self.command.text()
         client = self.window.client
-        if not text:
-            return
         if client is None or not client.session.authenticated:
             QMessageBox.information(self, "Not connected", "Connect before sending commands.")
             return
         self.command.clear()
+        self.log(f"$ {text}")
 
-        def work() -> Any:
-            return client.execute(text)
+        def work() -> str:
+            return send_terminal_line(client, text)
 
-        def done(result: Any) -> None:
-            self.log(f"$ {result.command}\n{sanitize_console_text(result.output, 200_000)}")
-            if result.truncated:
-                self.log("output truncated: device did not return a prompt in time")
+        def done(output: str) -> None:
+            self.log(output)
 
         self.window.run_task(work, done, self._on_failed)
+
+    def send_ctrl_c_clicked(self) -> None:
+        client = self.window.client
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect before sending commands.")
+            return
+        self.log("^C")
+        self.window.run_task(
+            lambda: send_ctrl_c(client),
+            lambda output: self.log(output),
+            self._on_failed,
+        )
 
 
 class DevicePage(Page):

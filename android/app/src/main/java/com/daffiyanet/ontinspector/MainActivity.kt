@@ -454,19 +454,33 @@ fun TelnetPage(
             }
         }
     }
-    PanelCard("Read-only command") {
-        Field(command, { command = it }, "Perintah read-only")
-        PrimaryButton("KIRIM PERINTAH", !busy) {
-            busy = true
-            scope.launch {
-                output = withContext(Dispatchers.IO) {
-                    try { session.execute(command) } catch (e: Exception) { "Gagal: ${e.message}" }
+    PanelCard("Terminal Telnet (full akses)") {
+        Field(command, { command = it }, "Ketik perintah apa pun, seperti Termux")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("KIRIM PERINTAH", !busy) {
+                busy = true
+                val typed = command
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        try { session.execute(typed) } catch (e: Exception) { "Gagal: ${e.message}" }
+                    }
+                    output = (output + "\n$ " + typed + "\n" + result).takeLast(60000)
+                    busy = false
                 }
-                busy = false
+            }
+            GhostButton("Ctrl-C", !busy) {
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        try { session.sendCtrlC() } catch (e: Exception) { "Gagal: ${e.message}" }
+                    }
+                    output = (output + "\n^C\n" + result).takeLast(60000)
+                    busy = false
+                }
             }
         }
         Text(
-            "Hanya display/show/get/ping/help. Perintah mengubah ditolak sebelum ke socket.",
+            "Terminal penuh: perintah apa pun yang kamu ketik dikirim apa adanya ke perangkatmu sesudah login manual. Hati-hati, perintah mengubah benar-benar dijalankan perangkat.",
             color = Warn, fontSize = 12.sp
         )
         OutputCard(output)

@@ -43,10 +43,12 @@ class CoreTest {
     fun commandGuardReadOnly() {
         assertNull(CommandGuard.check("display version"))
         assertNull(CommandGuard.check("show wan-info"))
-        assertNotNull(CommandGuard.check("set hardinfo feature"))
-        assertNotNull(CommandGuard.check("reboot"))
-        assertNotNull(CommandGuard.check("display version; reboot"))
-        assertNotNull(CommandGuard.check("su"))
+        // Full terminal: any typed command is allowed after manual login.
+        assertNull(CommandGuard.check("set hardinfo feature"))
+        assertNull(CommandGuard.check("reboot"))
+        assertNull(CommandGuard.check("display version; reboot"))
+        assertNull(CommandGuard.check("su"))
+        assertNotNull(CommandGuard.check(""))
     }
 
     @Test

@@ -104,12 +104,27 @@ class TelnetSession {
         }
     }
 
-    /** Send one read-only command and collect output until a prompt. */
+    /**
+     * Full terminal: send the line exactly as typed (any command, chaining
+     * included) and return output as-is. Empty line just sends Enter, which
+     * interactive prompts/sub-menus need.
+     */
     fun execute(command: String, timeoutMs: Int = 10000): String {
-        CommandGuard.check(command)?.let { return "Ditolak: $it" }
-        sendLine(command.trim())
+        if (command.isNotEmpty()) {
+            CommandGuard.check(command)?.let { return "Ditolak: $it" }
+        }
+        sendLine(command)
         val (_, text) = waitFor(listOf("wap>", "wap#", "#", ">", "$"), timeoutMs)
-        return text.trim().ifEmpty { "(tidak ada output)" }
+        return text.ifEmpty { "(tidak ada output)" }
+    }
+
+    /** Send Ctrl-C (0x03) to interrupt a running command, then collect output. */
+    fun sendCtrlC(timeoutMs: Int = 5000): String {
+        val s = socket ?: throw IllegalStateException("Belum terhubung")
+        s.getOutputStream().write(3)
+        s.getOutputStream().flush()
+        val (_, text) = waitFor(listOf("wap>", "wap#", "#", ">", "$"), timeoutMs)
+        return text.ifEmpty { "(Ctrl-C terkirim)" }
     }
 
     fun close() {
