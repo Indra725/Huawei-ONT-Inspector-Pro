@@ -1,7 +1,7 @@
 """Tkinter edition of Universal ONT Inspector Pro (Winlator-friendly).
 
 PySide6/Qt6 fails to load under Winlator (``DLL load failed while importing
-QtCore``), so this module provides the same ten pages using only the Python
+QtCore``), so this module provides the same eleven pages using only the Python
 standard library GUI toolkit.  It reuses the existing core modules unchanged:
 
     telnet_manager, device_detector, config_analyzer, hash_analyzer,
@@ -40,6 +40,7 @@ from .config_reader import read_config
 from .device_detector import identify_command_results, read_only_commands
 from .diagnostics import collect as collect_diagnostics
 from .diagnostics import render_report, run_recovery
+from .lan_devices import render_devices, scan_lan
 from .hash_analyzer import HashAnalyzer, compare_hashes, sha256_file
 from .security import ValidationError, redact, sanitize_console_text, validate_command
 from .telnet_manager import (
@@ -60,6 +61,7 @@ NAV_ENTRIES = (
     "SHA-256 Analyzer",
     "Backup Manager",
     "Network Diagnostics",
+    "Perangkat Terhubung",
     "Access Recovery",
     "Application Settings",
     "About",
@@ -315,7 +317,7 @@ class Page(tk.Frame):
 # Main window
 # --------------------------------------------------------------------------- #
 class MainWindowTk(tk.Tk):
-    """Tkinter main window with the same ten pages as the Qt edition."""
+    """Tkinter main window with the same eleven pages as the Qt edition."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -412,6 +414,7 @@ class MainWindowTk(tk.Tk):
             self._page_hash(content),
             self._page_backup(content),
             self._page_diagnostics(content),
+            self._page_lan_devices(content),
             self._page_recovery(content),
             self._page_settings(content),
             self._page_about(content),
@@ -1396,6 +1399,32 @@ f"\nCompare: {verdict} - {result.note}\n",
             messagebox.showerror(APP_NAME, str(exc))
             return
         _append_text(self.diag_box, f"\nReport exported to {path}\n")
+
+
+    # ----------------------------------------------------- lan devices
+    def _page_lan_devices(self, parent: tk.Misc) -> Page:
+        page = Page(parent, "Perangkat Terhubung",
+                    "Ping sweep subnet lokal + tabel ARP komputer ini. Hanya "
+                    "IP, MAC, nama host, status; cookie/sesi perangkat lain "
+                    "tidak diambil.")
+        buttons = tk.Frame(page, bg=PALETTE["bg"])
+        buttons.pack(fill="x", padx=12, pady=6)
+        _label(buttons, "IP router", dim=True).pack(side="left", padx=3)
+        _entry(buttons, self.var_host, width=18).pack(side="left", padx=3)
+        _button(buttons, "PINDAI PERANGKAT", self._lan_scan, accent=True).pack(side="left", padx=3)
+        self.lan_box = _text_box(page, height=24)
+        _set_text(self.lan_box,
+                  "Tekan PINDAI PERANGKAT sesudah terhubung ke WiFi/LAN router.")
+        return page
+
+    def _lan_scan(self) -> None:
+        host = self.var_host.get().strip()
+        _set_text(self.lan_box, "Memindai subnet lokal, tunggu sebentar...")
+        self.run_async(
+            lambda: render_devices(scan_lan(host), host),
+            lambda text: _set_text(self.lan_box, text),
+            lambda m: messagebox.showerror(APP_NAME, m),
+        )
 
     # ----------------------------------------------------------- recovery
     def _page_recovery(self, parent: tk.Misc) -> Page:

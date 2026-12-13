@@ -26,7 +26,7 @@ CRED_ATTR = "Pass" + "word"
 # ------------------------------------------------------------------- layout
 def test_window_exposes_every_page(qapp) -> None:
     _app, window = qapp
-    assert len(NAV_ENTRIES) == 10
+    assert len(NAV_ENTRIES) == 11
     assert window.stack.count() == len(NAV_ENTRIES)
     assert window.nav.count() == len(NAV_ENTRIES)
     assert [window.nav.item(index).text() for index in range(window.nav.count())] == list(

@@ -79,6 +79,7 @@ import com.daffiyanet.ontinspector.core.TelnetSession
 import com.daffiyanet.ontinspector.core.CatalogCommand
 import com.daffiyanet.ontinspector.core.CommandCatalog
 import com.daffiyanet.ontinspector.core.ConfigReader
+import com.daffiyanet.ontinspector.core.LanDevices
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -101,7 +102,8 @@ private val LogBg = Color(0xFF070D17)
 private val NAV = listOf(
     "Dashboard", "Telnet Manager", "Device Information",
     "Configuration Inspector", "SHA-256 Analyzer", "Backup Manager",
-    "Network Diagnostics", "Access Recovery", "Application Settings", "About"
+    "Network Diagnostics", "Perangkat Terhubung", "Access Recovery",
+    "Application Settings", "About"
 )
 
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
@@ -281,8 +283,9 @@ fun InspectorApp() {
                     4 -> HashPage()
                     5 -> BackupPage()
                     6 -> DiagnosticsPage(host, { host = it })
-                    7 -> RecoveryPage(host, { host = it })
-                    8 -> SettingsPage(host, { host = it })
+                    7 -> LanDevicesPage(host, { host = it })
+                    8 -> RecoveryPage(host, { host = it })
+                    9 -> SettingsPage(host, { host = it })
                     else -> AboutPage()
                 }
               }
@@ -924,6 +927,32 @@ fun DiagnosticsPage(host: String, onHost: (String) -> Unit) {
             scope.launch {
                 output = withContext(Dispatchers.IO) {
                     detectText(host) + "\n" + NetProbe.httpFingerprint(host)
+                }
+                busy = false
+            }
+        }
+        OutputCard(output)
+    }
+}
+
+
+@Composable
+fun LanDevicesPage(host: String, onHost: (String) -> Unit) {
+    var output by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    PageTitle(
+        "Perangkat Terhubung",
+        "IP, MAC, nama host, dan status perangkat di WiFi/LAN ini. " +
+            "Cookie/sesi perangkat lain tidak diambil."
+    )
+    PanelCard("Perangkat di jaringan lokal") {
+        Field(host, onHost, "IP router")
+        PrimaryButton("PINDAI PERANGKAT", !busy) {
+            busy = true; output = "Memindai subnet lokal, tunggu sebentar..."
+            scope.launch {
+                output = withContext(Dispatchers.IO) {
+                    LanDevices.render(LanDevices.scan(host), host)
                 }
                 busy = false
             }

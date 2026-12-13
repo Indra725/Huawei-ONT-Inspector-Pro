@@ -56,6 +56,7 @@ from .accounts import AccountError, AccountStore
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
+from .lan_devices import render_devices, scan_lan
 from .config_analyzer import (
     CONFIG_PATH,
     TARGET_SECTION,
@@ -139,6 +140,7 @@ NAV_ENTRIES = (
     "SHA-256 Analyzer",
     "Backup Manager",
     "Network Diagnostics",
+    "Perangkat Terhubung",
     "Access Recovery",
     "Application Settings",
     "About",
@@ -1428,6 +1430,42 @@ class DiagnosticsPage(Page):
         self.note.setText(f"report written to {path}")
 
 
+class LanDevicesPage(Page):
+    """Daftar perangkat di jaringan lokal sendiri (IP/MAC/host/status)."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Perangkat Terhubung",
+            "Ping sweep subnet lokal + tabel ARP komputer ini. Hanya IP, "
+            "MAC, nama host, dan status; cookie/sesi perangkat lain tidak diambil.",
+        )
+        self.window = window
+        row = QHBoxLayout()
+        self.host_edit = QLineEdit(str(window.settings.values["host"]))
+        self.host_edit.setPlaceholderText("IP router, mis. 192.168.1.1")
+        row.addWidget(self.host_edit, 1)
+        scan_button = QPushButton("PINDAI PERANGKAT")
+        scan_button.setObjectName("Primary")
+        scan_button.clicked.connect(self.scan_now)
+        row.addWidget(scan_button)
+        self.body.addLayout(row)
+        self.output = QPlainTextEdit()
+        self.output.setReadOnly(True)
+        self.output.setPlaceholderText(
+            "Tekan PINDAI PERANGKAT sesudah terhubung ke WiFi/LAN router.")
+        self.body.addWidget(self.output, 1)
+        self.body.addLayout(_copy_paste_row(lambda: self.output.toPlainText()))
+
+    def scan_now(self) -> None:
+        host = self.host_edit.text().strip()
+        self.output.setPlainText("Memindai subnet lokal, tunggu sebentar...")
+        self.window.run_task(
+            lambda: render_devices(scan_lan(host), host),
+            self.output.setPlainText,
+            lambda message: QMessageBox.critical(self, "Pindai gagal", message),
+        )
+
+
 class RecoveryPage(Page):
     """Guided, non-destructive access recovery."""
 
@@ -1839,6 +1877,7 @@ class MainWindow(QMainWindow):
         self.hash_page = HashPage(self)
         self.backup_page = BackupPage(self)
         self.diagnostics_page = DiagnosticsPage(self)
+        self.lan_page = LanDevicesPage(self)
         self.recovery_page = RecoveryPage(self)
         self.settings_page = SettingsPage(self)
         self.about_page = AboutPage(self)
@@ -1850,6 +1889,7 @@ class MainWindow(QMainWindow):
             self.hash_page,
             self.backup_page,
             self.diagnostics_page,
+            self.lan_page,
             self.recovery_page,
             self.settings_page,
             self.about_page,

@@ -145,7 +145,7 @@ def run_gui_smoke() -> int:
     app, window = create_application([])
     pages = window.stack.count()
     nav = len(NAV_ENTRIES)
-    ok = pages == nav == 10
+    ok = pages == nav == 11
     _emit(f"{'PASSED' if ok else 'FAILED'}  gui construction: {pages} pages, {nav} nav entries")
     window.close()
     app.quit()

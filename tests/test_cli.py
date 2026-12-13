@@ -24,4 +24,4 @@ def test_gui_smoke_mode_constructs_window(qapp, capsys) -> None:
     assert run_gui_smoke() == 0
     out = capsys.readouterr().out
     assert "PASSED" in out
-    assert "10 pages" in out
+    assert "11 pages" in out

@@ -7,6 +7,7 @@ import com.daffiyanet.ontinspector.core.toHex
 import com.daffiyanet.ontinspector.core.CommandGuard
 import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.Hashing
+import com.daffiyanet.ontinspector.core.LanDevices
 import com.daffiyanet.ontinspector.core.TelnetCodec
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import org.junit.Assert.assertEquals
@@ -197,5 +198,21 @@ class CoreTest {
         assertTrue(hash != wrong)
         assertEquals(hash, hash.fromHex().toHex())
         assertEquals("admin", AccountStore.DEV_USERNAME)
+    }
+
+    @Test
+    fun lanDevicesArpParser() {
+        val text = "IP address HW type Flags HW address Mask Device\n" +
+            "192.168.1.1 0x1 0x2 aa:bb:cc:dd:ee:ff * wlan0\n" +
+            "192.168.1.99 0x1 0x0 00:00:00:00:00:00 * wlan0\n"
+        val parsed = LanDevices.parseProcNetArp(text)
+        assertEquals("aa:bb:cc:dd:ee:ff", parsed["192.168.1.1"])
+        assertNull(parsed["192.168.1.99"])
+        assertEquals(254, LanDevices.subnetHosts("192.168.1.1").size)
+        val rendered = LanDevices.render(
+            listOf(LanDevices.Device("192.168.1.1", "aa:bb:cc:dd:ee:ff", "router", true)),
+            "192.168.1.1"
+        )
+        assertTrue("ONLINE" in rendered && "router" in rendered)
     }
 }
