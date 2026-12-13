@@ -118,15 +118,17 @@ jobs:
           }
 
           # --windowed means stdout is None inside the exe. Exit code is the signal.
-          & $exe --version
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "--version returned $LASTEXITCODE"
+          # Windowed exe: '&' returns immediately and $LASTEXITCODE is
+          # unreliable. Start-Process -Wait gives the real exit code.
+          $p1 = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru
+          if ($p1.ExitCode -ne 0) {
+            Write-Error "--version returned $($p1.ExitCode)"
             exit 1
           }
 
-          & $exe --self-test
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "--self-test returned $LASTEXITCODE"
+          $p2 = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p2.ExitCode -ne 0) {
+            Write-Error "--self-test returned $($p2.ExitCode)"
             exit 1
           }
 
