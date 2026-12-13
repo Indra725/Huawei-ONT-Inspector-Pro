@@ -3,7 +3,9 @@ package com.daffiyanet.ontinspector
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -113,7 +115,7 @@ private val NAV = listOf(
     "Application Settings", "About"
 )
 
-private const val APP_VERSION = "1.7.1"
+private const val APP_VERSION = "1.7.2"
 private const val DEV_CONTACT = "Dev: Indra (DaffiyaNet) - WA 085161643719"
 private const val DEV_WHATSAPP_URL = "https://wa.me/6285161643719"
 private val ROUTER_TYPES = listOf("Huawei", "ZTE", "FiberHome", "Umum")
@@ -215,8 +217,54 @@ fun InspectorApp() {
     val session = remember { TelnetSession() }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // Riwayat menu untuk tombol Back bertahap: kembali ke menu sebelumnya,
+    // bukan langsung keluar aplikasi.
+    val navHistory = remember { mutableStateListOf<Int>() }
+    var lastBackPressAt by remember { mutableStateOf(0L) }
+    val navigateTo: (Int) -> Unit = { target ->
+        if (target != page) {
+            navHistory.add(page)
+            page = target
+        }
+        lastBackPressAt = 0L
+    }
 
     val pendingUpdate = updateInfo
+    BackHandler {
+        when {
+            // Dialog update terbuka: Back menutup dialog dulu.
+            // (Dialog lain, mis. konfirmasi perintah Telnet, adalah
+            // AlertDialog yang menutup dirinya sendiri saat Back.)
+            pendingUpdate != null && !updateDismissed ->
+                updateDismissed = true
+            // Drawer terbuka: Back menutup drawer dulu.
+            drawer.isOpen -> scope.launch { drawer.close() }
+            // Ada riwayat: kembali ke menu sebelumnya.
+            navHistory.isNotEmpty() -> {
+                page = navHistory.removeAt(navHistory.lastIndex)
+                lastBackPressAt = 0L
+            }
+            // Tanpa riwayat tapi bukan Dashboard: kembali ke Dashboard.
+            page != 0 -> {
+                page = 0
+                lastBackPressAt = 0L
+            }
+            // Sudah di Dashboard/awal: tekan Back dua kali untuk keluar.
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressAt < 2000L) {
+                    (context as? ComponentActivity)?.finish()
+                } else {
+                    lastBackPressAt = now
+                    Toast.makeText(
+                        context,
+                        "Tekan Back sekali lagi untuk keluar",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
     if (pendingUpdate != null && !updateDismissed) {
         UpdateDialog(pendingUpdate) { updateDismissed = true }
     }
@@ -243,7 +291,7 @@ fun InspectorApp() {
                         NavigationDrawerItem(
                             label = { Text(title, fontSize = 15.sp, softWrap = true, overflow = TextOverflow.Visible, fontWeight = if (page == i) FontWeight.Bold else FontWeight.Normal) },
                             selected = page == i,
-                            onClick = { page = i; scope.launch { drawer.close() } },
+                            onClick = { navigateTo(i); scope.launch { drawer.close() } },
                             shape = RoundedCornerShape(10.dp),
                             colors = NavigationDrawerItemDefaults.colors(
                                 selectedContainerColor = Accent,
@@ -271,6 +319,7 @@ fun InspectorApp() {
                             }
                             currentSessionId = null
                             currentUser = null
+                            navHistory.clear()
                             page = 0
                         }
                     }
@@ -324,7 +373,7 @@ fun InspectorApp() {
             ) {
               SelectionContainer {
                 when (page) {
-                    0 -> DashboardPage(host, { host = it }, routerType, { routerType = it }, connected, deviceSummary, log) { page = it }
+                    0 -> DashboardPage(host, { host = it }, routerType, { routerType = it }, connected, deviceSummary, log) { navigateTo(it) }
                     1 -> TelnetPage(host, { host = it }, routerType, { routerType = it }, session,
                         onState = { c, s -> connected = c; if (s.isNotEmpty()) deviceSummary = s },
                         log = { log.add(it) })
@@ -335,7 +384,7 @@ fun InspectorApp() {
                     6 -> DiagnosticsPage(host, { host = it })
                     7 -> LanDevicesPage(host, { host = it })
                     8 -> RecoveryPage(host, { host = it })
-                    9 -> SettingsPage(host, { host = it }, accounts, currentUser ?: "", currentSessionId) { currentUser = null; currentSessionId = null; page = 0 }
+                    9 -> SettingsPage(host, { host = it }, accounts, currentUser ?: "", currentSessionId) { currentUser = null; currentSessionId = null; navHistory.clear(); page = 0 }
                     else -> AboutPage()
                 }
               }
