@@ -1,0 +1,1527 @@
+"""PySide6 desktop interface for Huawei ONT Inspector Pro.
+
+Threading model: every operation that can block on I/O (TCP connect, login,
+command execution, hashing a large file) runs inside a Task QThread. The GUI
+thread only touches widgets, so the window stays responsive and a wedged device
+cannot freeze the application.
+
+Credential handling: the credential field is write-only with echo masking, its
+value is used once for the login attempt and the widget is cleared afterwards.
+Nothing is persisted, and no widget ever renders credential material.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import APP_NAME, APP_PUBLISHER, __version__
+from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
+from .config_analyzer import (
+    CONFIG_PATH,
+    TARGET_SECTION,
+    analyze_config,
+    describe_backup_requirement,
+    detect_format,
+    file_metadata,
+)
+from .device_detector import CLI_COMMANDS, identify_command_results, read_only_commands
+from .diagnostics import (
+    NOT_TESTED,
+    collect,
+    render_report,
+    run_recovery,
+)
+from .hash_analyzer import HashAnalyzer, compare_hashes, is_sha256_hex
+from .logging_setup import app_data_dir, get_logger
+from .security import Secret, ValidationError, redact, sanitize_console_text
+from .telnet_manager import (
+    DEFAULT_HOST,
+    TelnetAuthError,
+    TelnetClient,
+    TelnetConfig,
+    TelnetError,
+    probe_tcp,
+)
+from .theme import PALETTE, STYLESHEET, chip_style
+
+_log = get_logger("gui")
+
+NAV_ENTRIES = (
+    "Dashboard",
+    "Telnet Manager",
+    "Device Information",
+    "Configuration Inspector",
+    "SHA-256 Analyzer",
+    "Backup Manager",
+    "Network Diagnostics",
+    "Access Recovery",
+    "Application Settings",
+    "About",
+)
+
+
+# --------------------------------------------------------------------------- utils
+class Task(QThread):
+    """Run a callable off the GUI thread and report back through signals."""
+
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        super().__init__()
+        self._function = function
+        self._args = args
+        self._kwargs = kwargs
+
+    def run(self) -> None:  # noqa: D102 - Qt entry point
+        try:
+            result = self._function(*self._args, **self._kwargs)
+        except Exception as exc:  # noqa: BLE001 - converted into a signal payload
+            _log.warning("task failed: %s", exc)
+            self.failed.emit(redact(f"{exc.__class__.__name__}: {exc}"))
+            return
+        self.succeeded.emit(result)
+
+
+class Settings:
+    """Non-secret application preferences.
+
+    Credentials are deliberately absent from this schema and are never written
+    to disk by any code path in the application.
+    """
+
+    DEFAULTS: dict[str, Any] = {
+        "host": DEFAULT_HOST,
+        "port": 23,
+        "username": "",
+        "timeout": 8.0,
+        "retries": 1,
+        "web_port": 80,
+        "auto_probe": True,
+        "allow_shell_commands": False,
+    }
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or (app_data_dir() / "settings.json")
+        self.values: dict[str, Any] = dict(self.DEFAULTS)
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            _log.warning("settings unreadable, using defaults: %s", exc)
+            return
+        if not isinstance(data, dict):
+            return
+        for key, default in self.DEFAULTS.items():
+            if key in data and isinstance(data[key], type(default)):
+                self.values[key] = data[key]
+
+    def save(self) -> None:
+        payload = {key: self.values.get(key, default) for key, default in self.DEFAULTS.items()}
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(temp, self.path)
+
+
+class Card(QFrame):
+    """Small metric card used on the dashboard and device pages."""
+
+    def __init__(self, title: str, value: str = "NOT AVAILABLE") -> None:
+        super().__init__()
+        self.setObjectName("Card")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(6)
+        self._title = QLabel(title.upper())
+        self._title.setObjectName("CardTitle")
+        self._value = QLabel(value)
+        self._value.setObjectName("CardValue")
+        self._value.setWordWrap(True)
+        layout.addWidget(self._title)
+        layout.addWidget(self._value)
+
+    def set_value(self, value: object) -> None:
+        text = str(value) if value not in (None, "", []) else "NOT AVAILABLE"
+        self._value.setText(sanitize_console_text(text, 400))
+
+
+class Page(QWidget):
+    """Base page with a consistent header."""
+
+    def __init__(self, title: str, subtitle: str = "") -> None:
+        super().__init__()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 18, 22, 18)
+        outer.setSpacing(12)
+        heading = QLabel(title)
+        heading.setObjectName("PageTitle")
+        outer.addWidget(heading)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setObjectName("PageSubtitle")
+            sub.setWordWrap(True)
+            outer.addWidget(sub)
+        self.body = QVBoxLayout()
+        self.body.setSpacing(12)
+        outer.addLayout(self.body, 1)
+
+
+def _make_table(headers: list[str]) -> QTableWidget:
+    table = QTableWidget(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.verticalHeader().setVisible(False)
+    table.setAlternatingRowColors(True)
+    table.setEditTriggers(QTableWidget.NoEditTriggers)
+    table.setSelectionBehavior(QTableWidget.SelectRows)
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    return table
+
+
+def _fill_table(table: QTableWidget, rows: list[list[str]]) -> None:
+    table.setRowCount(0)
+    for row_index, row in enumerate(rows):
+        table.insertRow(row_index)
+        for column, value in enumerate(row):
+            table.setItem(row_index, column, QTableWidgetItem(str(value)))
+
+
+# --------------------------------------------------------------------------- pages
+class DashboardPage(Page):
+    """Operator landing page with live state cards."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Dashboard",
+            "Inspection overview. Values reflect only what the connected device "
+            "actually reported; unobserved fields stay NOT AVAILABLE.",
+        )
+        self.window = window
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        self.cards = {
+            "connection": Card("Connection", "DISCONNECTED"),
+            "model": Card("Device model"),
+            "firmware": Card("Firmware"),
+            "privilege": Card("Reported privilege"),
+            "section": Card(f"{TARGET_SECTION}"),
+            "backups": Card("Stored backups", "0"),
+        }
+        for index, card in enumerate(self.cards.values()):
+            grid.addWidget(card, index // 3, index % 3)
+        self.body.addLayout(grid)
+
+        notice = QFrame()
+        notice.setObjectName("Card")
+        notice_layout = QVBoxLayout(notice)
+        notice_layout.setContentsMargins(14, 12, 14, 12)
+        title = QLabel("AUTHORIZED USE ONLY")
+        title.setObjectName("CardTitle")
+        body = QLabel(
+            "This tool inspects, diagnoses and backs up ONT devices you are authorised to "
+            "administer, using credentials issued to you. It does not bypass authentication, "
+            "replace credential digests, or escalate privileges. Administrative access that "
+            "was not provisioned for you must be requested from your ISP or the vendor.\n\n"
+            "Workflow: 1) connect in Telnet Manager, 2) read Device Information, "
+            "3) create a backup before inspecting the configuration, 4) export diagnostics "
+            "when escalating to support."
+        )
+        body.setWordWrap(True)
+        body.setObjectName("PageSubtitle")
+        notice_layout.addWidget(title)
+        notice_layout.addWidget(body)
+        self.body.addWidget(notice)
+
+        refresh = QPushButton("Refresh dashboard")
+        refresh.clicked.connect(self.refresh)
+        self.body.addWidget(refresh, 0, Qt.AlignLeft)
+        self.body.addStretch(1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        state = self.window
+        session = state.client.session if state.client else None
+        connected = bool(session and session.connected)
+        self.cards["connection"].set_value(
+            f"CONNECTED {session.host}:{session.port}" if connected else "DISCONNECTED"
+        )
+        identity = state.identity
+        self.cards["model"].set_value(identity.model if identity else None)
+        self.cards["firmware"].set_value(identity.firmware_version if identity else None)
+        self.cards["privilege"].set_value(
+            session.privilege if connected and session.authenticated else None
+        )
+        report = state.config_report
+        self.cards["section"].set_value(
+            None if report is None else ("PRESENT" if report.target_section_present else "ABSENT")
+        )
+        try:
+            self.cards["backups"].set_value(len(state.backups.history()))
+        except OSError:
+            self.cards["backups"].set_value("unavailable")
+
+
+class TelnetPage(Page):
+    """Connection manager, console and manual command entry."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Telnet Manager",
+            "Connect with credentials issued to you. The credential is used once and "
+            "is not stored on disk or written to the log.",
+        )
+        self.window = window
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.host = QLineEdit(window.settings.values["host"])
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(int(window.settings.values["port"]))
+        self.username = QLineEdit(str(window.settings.values["username"]))
+        self.username.setPlaceholderText("authorized management username")
+        self.credential = QLineEdit()
+        self.credential.setEchoMode(QLineEdit.Password)
+        self.credential.setPlaceholderText("used once, never stored")
+        self.timeout = QDoubleSpinBox()
+        self.timeout.setRange(1.0, 120.0)
+        self.timeout.setSingleStep(1.0)
+        self.timeout.setValue(float(window.settings.values["timeout"]))
+        self.retries = QSpinBox()
+        self.retries.setRange(0, 5)
+        self.retries.setValue(int(window.settings.values["retries"]))
+        form.addRow("Host", self.host)
+        form.addRow("Telnet port", self.port)
+        form.addRow("Username", self.username)
+        form.addRow("Credential", self.credential)
+        form.addRow("Timeout (s)", self.timeout)
+        form.addRow("Retries", self.retries)
+        self.body.addLayout(form)
+
+        buttons = QHBoxLayout()
+        self.connect_button = QPushButton("Connect")
+        self.connect_button.setObjectName("Primary")
+        self.connect_button.clicked.connect(self.connect)
+        self.disconnect_button = QPushButton("Disconnect")
+        self.disconnect_button.clicked.connect(self.disconnect)
+        self.rescan_button = QPushButton("Re-run identification")
+        self.rescan_button.clicked.connect(self.rescan)
+        buttons.addWidget(self.connect_button)
+        buttons.addWidget(self.disconnect_button)
+        buttons.addWidget(self.rescan_button)
+        buttons.addStretch(1)
+        self.body.addLayout(buttons)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(False)
+        self.body.addWidget(self.progress)
+
+        self.status = QLabel("DISCONNECTED")
+        self.status.setObjectName("StatusChip")
+        self.status.setStyleSheet(chip_style("idle"))
+        self.body.addWidget(self.status, 0, Qt.AlignLeft)
+
+        self.console = QPlainTextEdit()
+        self.console.setObjectName("Console")
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(20000)
+        self.console.setPlaceholderText("session output")
+        self.body.addWidget(self.console, 1)
+
+        command_row = QHBoxLayout()
+        self.command = QLineEdit()
+        self.command.setPlaceholderText("read-only command, e.g. display version")
+        self.command.returnPressed.connect(self.send_command)
+        self.send_button = QPushButton("Send")
+        self.send_button.clicked.connect(self.send_command)
+        command_row.addWidget(self.command, 1)
+        command_row.addWidget(self.send_button)
+        self.body.addLayout(command_row)
+
+    # ------------------------------------------------------------- behaviour
+    def log(self, message: str) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        self.console.appendPlainText(f"[{stamp}] {sanitize_console_text(message, 8000)}")
+
+    def _set_busy(self, busy: bool, text: str = "") -> None:
+        self.progress.setVisible(busy)
+        self.connect_button.setEnabled(not busy)
+        self.send_button.setEnabled(not busy)
+        self.status.setText(text or ("WORKING" if busy else "DISCONNECTED"))
+        self.status.setStyleSheet(chip_style("accent" if busy else "idle"))
+
+    def connect(self) -> None:
+        try:
+            config = TelnetConfig(
+                host=self.host.text(),
+                port=self.port.value(),
+                timeout=self.timeout.value(),
+                max_retries=self.retries.value(),
+            )
+            username = self.username.text().strip()
+            if not username:
+                raise ValidationError("username is required")
+            secret = Secret(self.credential.text())
+            if not secret:
+                raise ValidationError("credential is required")
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Invalid input", str(exc))
+            return
+
+        self.window.settings.values.update(
+            {
+                "host": config.host,
+                "port": config.port,
+                "username": username,
+                "timeout": config.timeout,
+                "retries": config.max_retries,
+            }
+        )
+        try:
+            self.window.settings.save()
+        except OSError as exc:
+            self.log(f"settings not saved: {exc}")
+
+        credential_value = secret.reveal()
+        secret.wipe()
+        self.credential.clear()
+
+        self._set_busy(True, "CONNECTING")
+        self.log(f"connecting to {config.host}:{config.port} (timeout {config.timeout:g}s)")
+
+        def work() -> dict[str, Any]:
+            client = TelnetClient(config)
+            client.connect()
+            login = client.login(username, credential_value)
+            if not login.authenticated:
+                client.close()
+                raise TelnetAuthError(login.detail or "device did not authenticate the session")
+            results = client.execute_many(list(read_only_commands(login.privilege)))
+            identity = identify_command_results(results)
+            outputs = {result.command: result.output for result in results}
+            return {
+                "client": client,
+                "login": login,
+                "identity": identity,
+                "outputs": outputs,
+                "console": "\n".join(
+                    f"$ {result.command}\n{result.output}" for result in results
+                ),
+            }
+
+        self.window.run_task(work, self._on_connected, self._on_failed)
+
+    def _on_connected(self, payload: dict[str, Any]) -> None:
+        client: TelnetClient = payload["client"]
+        login = payload["login"]
+        self.window.attach_client(client)
+        self.window.identity = payload["identity"]
+        self.window.last_outputs = payload["outputs"]
+        self._set_busy(False, f"AUTHENTICATED ({login.privilege})")
+        self.status.setStyleSheet(chip_style("ok"))
+        self.log(f"authenticated; device reports privilege: {login.privilege}")
+        if payload["console"]:
+            self.log("identification output:\n" + payload["console"])
+        self.window.refresh_views()
+
+    def _on_failed(self, message: str) -> None:
+        self._set_busy(False, "FAILED")
+        self.status.setStyleSheet(chip_style("error"))
+        self.log(f"error: {message}")
+        QMessageBox.critical(self, "Connection failed", message)
+
+    def disconnect(self) -> None:
+        self.window.detach_client()
+        self._set_busy(False, "DISCONNECTED")
+        self.log("disconnected")
+        self.window.refresh_views()
+
+    def rescan(self) -> None:
+        client = self.window.client
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect first.")
+            return
+        privilege = client.session.privilege
+        self._set_busy(True, "SCANNING")
+
+        def work() -> dict[str, Any]:
+            results = client.execute_many(list(read_only_commands(privilege)))
+            return {
+                "identity": identify_command_results(results),
+                "outputs": {result.command: result.output for result in results},
+            }
+
+        def done(payload: dict[str, Any]) -> None:
+            self.window.identity = payload["identity"]
+            self.window.last_outputs = payload["outputs"]
+            self._set_busy(False, f"AUTHENTICATED ({privilege})")
+            self.status.setStyleSheet(chip_style("ok"))
+            self.log("identification re-run complete")
+            self.window.refresh_views()
+
+        self.window.run_task(work, done, self._on_failed)
+
+    def send_command(self) -> None:
+        text = self.command.text().strip()
+        client = self.window.client
+        if not text:
+            return
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect before sending commands.")
+            return
+        self.command.clear()
+
+        def work() -> Any:
+            return client.execute(text)
+
+        def done(result: Any) -> None:
+            self.log(f"$ {result.command}\n{sanitize_console_text(result.output, 200_000)}")
+            if result.truncated:
+                self.log("output truncated: device did not return a prompt in time")
+
+        self.window.run_task(work, done, self._on_failed)
+
+
+class DevicePage(Page):
+    """Device identity, interfaces and reported management services."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Device Information",
+            "Only fields the device emitted are shown. Anything else is reported as "
+            "NOT AVAILABLE instead of being inferred from the model name.",
+        )
+        self.window = window
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        self.cards = {
+            "manufacturer": Card("Manufacturer"),
+            "model": Card("Model"),
+            "family": Card("Family"),
+            "hardware": Card("Hardware version"),
+            "firmware": Card("Firmware version"),
+            "build": Card("Software build"),
+            "uptime": Card("Uptime"),
+            "serial": Card("Serial number"),
+        }
+        for index, card in enumerate(self.cards.values()):
+            grid.addWidget(card, index // 4, index % 4)
+        self.body.addLayout(grid)
+
+        self.services = _make_table(["Management service", "Detected"])
+        self.body.addWidget(QLabel("Management services observed in device output"))
+        self.body.addWidget(self.services, 1)
+
+        self.interfaces = _make_table(["Type", "Interface"])
+        self.body.addWidget(QLabel("Interfaces"))
+        self.body.addWidget(self.interfaces, 1)
+        refresh = QPushButton("Refresh from last scan")
+        refresh.clicked.connect(self.refresh)
+        self.body.addWidget(refresh, 0, Qt.AlignLeft)
+        self.refresh()
+
+    def refresh(self) -> None:
+        identity = self.window.identity
+        if identity is None:
+            for card in self.cards.values():
+                card.set_value(None)
+            _fill_table(self.services, [])
+            _fill_table(self.interfaces, [])
+            return
+        self.cards["manufacturer"].set_value(identity.manufacturer)
+        self.cards["model"].set_value(identity.model)
+        self.cards["family"].set_value(identity.family)
+        self.cards["hardware"].set_value(identity.hardware_version)
+        self.cards["firmware"].set_value(identity.firmware_version)
+        self.cards["build"].set_value(identity.software_build)
+        self.cards["uptime"].set_value(identity.uptime)
+        self.cards["serial"].set_value(identity.serial_number)
+        _fill_table(self.services, [[name, "detected"] for name in identity.services])
+        rows = [["LAN", name] for name in identity.lan_interfaces]
+        rows += [["WAN", name] for name in identity.wan_interfaces]
+        _fill_table(self.interfaces, rows)
+
+
+class ConfigPage(Page):
+    """Configuration inspector for hw_ctree.xml."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Configuration Inspector",
+            "Inspect a configuration you are authorised to read. A backup is created "
+            "before analysis, and credential attributes are withheld from every view.",
+        )
+        self.window = window
+        self.payload: bytes | None = None
+        self.report = None
+
+        path_row = QHBoxLayout()
+        self.path = QLineEdit(CONFIG_PATH)
+        browse = QPushButton("Open local file")
+        browse.clicked.connect(self.open_file)
+        path_row.addWidget(QLabel("Configuration path"))
+        path_row.addWidget(self.path, 1)
+        path_row.addWidget(browse)
+        self.body.addLayout(path_row)
+
+        buttons = QHBoxLayout()
+        self.check_button = QPushButton("Check file metadata")
+        self.check_button.clicked.connect(self.check_file)
+        self.read_button = QPushButton("Read from session (cat)")
+        self.read_button.clicked.connect(self.read_from_session)
+        self.analyze_button = QPushButton("Analyze payload")
+        self.analyze_button.setObjectName("Primary")
+        self.analyze_button.clicked.connect(self.analyze)
+        self.backup_button = QPushButton("Create backup")
+        self.backup_button.clicked.connect(self.backup_now)
+        for button in (self.check_button, self.read_button, self.analyze_button, self.backup_button):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        self.body.addLayout(buttons)
+
+        self.state = QLabel("NO PAYLOAD LOADED")
+        self.state.setObjectName("StatusChip")
+        self.state.setStyleSheet(chip_style("idle"))
+        self.body.addWidget(self.state, 0, Qt.AlignLeft)
+
+        self.notes = QPlainTextEdit()
+        self.notes.setReadOnly(True)
+        self.notes.setMaximumBlockCount(2000)
+        self.notes.setPlaceholderText("format detection, safety-gate notes and section analysis")
+        self.body.addWidget(self.notes, 1)
+
+        self.accounts = _make_table(
+            ["Instance", "Username", "Classification", "Status", "Completeness", "Basis"]
+        )
+        self.body.addWidget(QLabel(f"{TARGET_SECTION} accounts (credential attributes withheld)"))
+        self.body.addWidget(self.accounts, 1)
+
+        self.body.addWidget(QLabel(describe_backup_requirement()))
+
+    # ------------------------------------------------------------- behaviour
+    def _append(self, text: str) -> None:
+        self.notes.appendPlainText(sanitize_console_text(text, 20000))
+
+    def open_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open configuration file")
+        if not path:
+            return
+        self.path.setText(path)
+        try:
+            raw = Path(path).read_bytes()
+        except OSError as exc:
+            QMessageBox.critical(self, "Read failed", str(exc))
+            return
+        self.payload = raw
+        self.state.setText(f"PAYLOAD LOADED ({len(raw)} bytes)")
+        self.state.setStyleSheet(chip_style("accent"))
+        self._append(f"loaded {path} ({len(raw)} bytes)")
+
+    def check_file(self) -> None:
+        client = self.window.client
+        target = self.path.text().strip()
+        if not target:
+            QMessageBox.warning(self, "Missing path", "Provide a configuration path.")
+            return
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect in Telnet Manager first.")
+            return
+
+        def work() -> Any:
+            return client.execute(f"ls -l {target}")
+
+        def done(result: Any) -> None:
+            text = sanitize_console_text(result.output, 8000)
+            self._append(f"$ ls -l {target}\n{text or '(no output)'}")
+            if not text.strip():
+                self.state.setText("METADATA NOT AVAILABLE")
+                self.state.setStyleSheet(chip_style("warn"))
+
+        self.window.run_task(work, done, lambda message: QMessageBox.critical(self, "Error", message))
+
+    def read_from_session(self) -> None:
+        client = self.window.client
+        target = self.path.text().strip()
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect in Telnet Manager first.")
+            return
+        if client.session.privilege != "privileged-shell":
+            QMessageBox.information(
+                self,
+                "Privilege insufficient",
+                "The device reported a non-privileged prompt. Reading the configuration "
+                "file requires permissions granted to your account by the vendor; this "
+                "application will not attempt to escalate them.",
+            )
+            self.state.setText("READ NOT PERMITTED BY DEVICE")
+            self.state.setStyleSheet(chip_style("warn"))
+            return
+
+        def work() -> Any:
+            return client.execute(f"cat {target}", timeout=30.0)
+
+        def done(result: Any) -> None:
+            text = sanitize_console_text(result.output, 200_000)
+            if not text.strip():
+                self._append("config read returned no data")
+                self.state.setText("READ RETURNED NO DATA")
+                self.state.setStyleSheet(chip_style("warn"))
+                return
+            binary_signal = detect_format(text.encode("utf-8", errors="replace"))
+            self.payload = text.encode("utf-8", errors="replace")
+            self.state.setText(f"PAYLOAD READ ({len(self.payload)} bytes)")
+            self.state.setStyleSheet(chip_style("accent"))
+            self._append(
+                f"read {len(self.payload)} bytes over the session; "
+                f"detected container: {binary_signal.label}\n"
+                "note: binary or compressed configurations are not reliably readable over a "
+                "text session; prefer an authorised download instead."
+            )
+
+        self.window.run_task(work, done, lambda message: QMessageBox.critical(self, "Error", message))
+
+    def analyze(self) -> None:
+        if not self.payload:
+            QMessageBox.information(self, "No payload", "Load or read a configuration first.")
+            return
+        payload = self.payload
+        try:
+            report = analyze_config(payload, name=Path(self.path.text()).name or "hw_ctree.xml")
+        except (ValidationError, ValueError) as exc:
+            QMessageBox.critical(self, "Analysis failed", redact(str(exc)))
+            return
+        self.report = report
+        self.window.config_report = report
+
+        info = report.format_info
+        self._append(
+            "format: {label}\nreadable: {readable}\nsize: {size} bytes\nentropy: {entropy:.3f}".format(
+                label=info.label if info else "unknown",
+                readable=info.readable if info else False,
+                size=info.size_bytes if info else 0,
+                entropy=info.entropy if info else 0.0,
+            )
+        )
+        if report.summary:
+            self._append(
+                f"root element: {report.summary.root_tag}\n"
+                f"elements: {report.summary.element_count}\n"
+                f"max depth: {report.summary.max_depth}\n"
+                f"sections: {', '.join(report.sections[:20]) or '(none)'}"
+            )
+        for note in report.notes:
+            self._append(f"note: {note}")
+        self._append(f"credential attributes withheld: {report.withheld_attributes}")
+
+        _fill_table(
+            self.accounts,
+            [
+                [
+                    account.instance_label,
+                    account.username,
+                    account.classification,
+                    account.status,
+                    account.completeness,
+                    account.basis,
+                ]
+                for account in report.accounts
+            ],
+        )
+        self.state.setText(
+            f"ANALYZED ({TARGET_SECTION}: {'PRESENT' if report.target_section_present else 'ABSENT'})"
+        )
+        self.state.setStyleSheet(chip_style("ok" if report.target_section_present else "warn"))
+        self.window.refresh_views()
+
+    def backup_now(self) -> None:
+        if not self.payload:
+            QMessageBox.information(self, "No payload", "Load or read a configuration first.")
+            return
+        identity = self.window.identity
+        device = {
+            "host": self.window.client.session.host if self.window.client else "",
+            "model": (identity.model if identity else None) or "unknown",
+            "firmware": (identity.firmware_version if identity else None) or "unknown",
+            "source_path": self.path.text().strip(),
+        }
+        try:
+            record = self.window.backups.create(
+                self.payload,
+                label="hw_ctree",
+                device=device,
+                note="created from Configuration Inspector",
+            )
+        except BackupError as exc:
+            QMessageBox.critical(self, "Backup failed", str(exc))
+            return
+        self._append(f"backup created: {record.backup_id} (sha256 {record.sha256[:16]}...)")
+        QMessageBox.information(
+            self,
+            "Backup created",
+            f"Backup {record.backup_id} stored with SHA-256 manifest.\n"
+            "The device copy was not modified.",
+        )
+        self.window.refresh_views()
+
+
+class HashPage(Page):
+    """Standalone SHA-256 analyzer."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "SHA-256 Analyzer",
+            "Digest computation and comparison only. This tool cannot derive, replace "
+            "or upload device authentication digests.",
+        )
+        self.window = window
+        self.analyzer = HashAnalyzer()
+
+        self.text_input = QPlainTextEdit()
+        self.text_input.setPlaceholderText("text to hash")
+        self.text_input.setMaximumHeight(120)
+        self.body.addWidget(QLabel("Text"))
+        self.body.addWidget(self.text_input)
+
+        row = QHBoxLayout()
+        hash_text_button = QPushButton("Hash text")
+        hash_text_button.setObjectName("Primary")
+        hash_text_button.clicked.connect(self.hash_text)
+        hash_file_button = QPushButton("Hash file")
+        hash_file_button.clicked.connect(self.hash_file)
+        export_json = QPushButton("Export JSON")
+        export_json.clicked.connect(lambda: self.export("json"))
+        export_csv = QPushButton("Export CSV")
+        export_csv.clicked.connect(lambda: self.export("csv"))
+        for button in (hash_text_button, hash_file_button, export_json, export_csv):
+            row.addWidget(button)
+        row.addStretch(1)
+        self.body.addLayout(row)
+
+        compare_row = QHBoxLayout()
+        self.left = QLineEdit()
+        self.left.setPlaceholderText("first SHA-256 digest")
+        self.right = QLineEdit()
+        self.right.setPlaceholderText("second SHA-256 digest")
+        compare_button = QPushButton("Compare")
+        compare_button.clicked.connect(self.compare)
+        compare_row.addWidget(self.left, 1)
+        compare_row.addWidget(self.right, 1)
+        compare_row.addWidget(compare_button)
+        self.body.addLayout(compare_row)
+
+        self.verdict = QLabel("")
+        self.verdict.setWordWrap(True)
+        self.body.addWidget(self.verdict)
+
+        self.table = _make_table(["Kind", "Label", "SHA-256", "Bytes"])
+        self.body.addWidget(self.table, 1)
+        self._sync()
+
+    def _sync(self) -> None:
+        _fill_table(
+            self.table,
+            [[item.kind, item.label, item.digest, str(item.size_bytes)] for item in self.analyzer.results],
+        )
+
+    def hash_text(self) -> None:
+        text = self.text_input.toPlainText()
+        if not text:
+            QMessageBox.information(self, "Empty input", "Provide text to hash.")
+            return
+        try:
+            result = self.analyzer.add_text("pasted text", text)
+        except ValidationError as exc:
+            QMessageBox.critical(self, "Hashing failed", str(exc))
+            return
+        self._sync()
+        self.verdict.setText(f"SHA-256: {result.digest}")
+
+    def hash_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select file to hash")
+        if not path:
+            return
+
+        def work() -> Any:
+            return self.analyzer.add_file(path)
+
+        def done(result: Any) -> None:
+            self._sync()
+            self.verdict.setText(f"SHA-256 ({result.label}): {result.digest} ({result.size_bytes} bytes)")
+
+        self.window.run_task(work, done, lambda message: QMessageBox.critical(self, "Hashing failed", message))
+
+    def compare(self) -> None:
+        result = compare_hashes(self.left.text(), self.right.text())
+        colour = PALETTE["ok"] if result.match else PALETTE["error"]
+        self.verdict.setStyleSheet(f"color: {colour};")
+        self.verdict.setText(("MATCH: " if result.match else "NO MATCH: ") + result.note)
+
+    def export(self, fmt: str) -> None:
+        if not self.analyzer.results:
+            QMessageBox.information(self, "Nothing to export", "Compute at least one digest first.")
+            return
+        suffix = "json" if fmt == "json" else "csv"
+        path, _ = QFileDialog.getSaveFileName(self, "Export digests", f"sha256-results.{suffix}")
+        if not path:
+            return
+        try:
+            target = (
+                self.analyzer.export_json(path) if fmt == "json" else self.analyzer.export_csv(path)
+            )
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.verdict.setText(f"exported {len(self.analyzer.results)} records to {target}")
+
+
+class BackupPage(Page):
+    """Backup history, integrity verification and guarded deletion."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Backup Manager",
+            "Backups are local artefacts with SHA-256 manifests. Restore stages a verified "
+            "copy for an authorised vendor procedure and never overwrites an existing file.",
+        )
+        self.window = window
+        self.history_table = _make_table(
+            ["Backup ID", "Label", "Created", "Bytes", "SHA-256", "Model"]
+        )
+        self.body.addWidget(self.history_table, 1)
+
+        self.verify_label = QLabel("")
+        self.verify_label.setWordWrap(True)
+        self.body.addWidget(self.verify_label)
+
+        buttons = QHBoxLayout()
+        refresh = QPushButton("Refresh history")
+        refresh.clicked.connect(self.refresh)
+        verify = QPushButton("Verify selected")
+        verify.clicked.connect(self.verify_selected)
+        stage = QPushButton("Stage restore copy")
+        stage.clicked.connect(self.stage_restore)
+        export = QPushButton("Export index")
+        export.clicked.connect(self.export_index)
+        clear = QPushButton("Clear history")
+        clear.setObjectName("Danger")
+        clear.clicked.connect(self.clear_history)
+        for button in (refresh, verify, stage, export, clear):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        self.body.addLayout(buttons)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(False)
+        self.body.addWidget(self.progress)
+        self.refresh()
+
+    def refresh(self) -> None:
+        try:
+            records = self.window.backups.history()
+        except OSError as exc:
+            self.verify_label.setText(f"history unavailable: {exc}")
+            return
+        _fill_table(
+            self.history_table,
+            [
+                [
+                    record.backup_id,
+                    record.label,
+                    record.created_at_text,
+                    str(record.size_bytes),
+                    record.sha256[:32] + "...",
+                    str(record.device.get("model", "unknown")),
+                ]
+                for record in records
+            ],
+        )
+        self.verify_label.setText(f"{len(records)} backup(s) in {self.window.backups.root}")
+
+    def _selected_id(self) -> str | None:
+        row = self.history_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "No selection", "Select a backup row first.")
+            return None
+        item = self.history_table.item(row, 0)
+        return item.text() if item else None
+
+    def verify_selected(self) -> None:
+        backup_id = self._selected_id()
+        if not backup_id:
+            return
+        ok, message = self.window.backups.verify(backup_id)
+        self.verify_label.setStyleSheet(f"color: {PALETTE['ok'] if ok else PALETTE['error']};")
+        self.verify_label.setText(f"{backup_id}: {message}")
+
+    def stage_restore(self) -> None:
+        backup_id = self._selected_id()
+        if not backup_id:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Stage verified copy", f"{backup_id}-restore.bin")
+        if not path:
+            return
+        try:
+            target = self.window.backups.stage_restore(backup_id, path)
+        except BackupError as exc:
+            QMessageBox.critical(self, "Restore staging failed", str(exc))
+            return
+        QMessageBox.information(
+            self,
+            "Copy staged",
+            f"Verified copy written to {target}.\n\n"
+            "Apply it only through an authorised vendor procedure. The device was not "
+            "contacted and no existing file was overwritten.",
+        )
+
+    def export_index(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export backup index", "backup-index.json")
+        if not path:
+            return
+        try:
+            target = self.window.backups.export_index(path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.verify_label.setText(f"index exported to {target}")
+
+    def clear_history(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Delete all backups",
+            "This permanently deletes every stored backup directory.\n"
+            "Type-confirmed deletion only. Continue?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        token, ok = _prompt_text(
+            self,
+            "Confirmation required",
+            f"Type {CONFIRM_TOKEN} to confirm deletion:",
+        )
+        if not ok:
+            return
+        try:
+            removed = self.window.backups.clear_history(token.strip())
+        except BackupError as exc:
+            QMessageBox.critical(self, "Deletion refused", str(exc))
+            return
+        self.refresh()
+        self.verify_label.setText(f"removed {removed} backup director(ies)")
+        self.window.refresh_views()
+
+
+class DiagnosticsPage(Page):
+    """Read-only ONT diagnostics."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Network Diagnostics",
+            "Read-only collection. Fields the device did not report are marked "
+            "UNAVAILABLE or NOT TESTED rather than guessed.",
+        )
+        self.window = window
+        self.fields: list[Any] = []
+        row = QHBoxLayout()
+        run_button = QPushButton("Collect diagnostics")
+        run_button.setObjectName("Primary")
+        run_button.clicked.connect(self.collect_now)
+        export_button = QPushButton("Export report")
+        export_button.clicked.connect(self.export)
+        row.addWidget(run_button)
+        row.addWidget(export_button)
+        row.addStretch(1)
+        self.body.addLayout(row)
+
+        self.table = _make_table(["Metric", "Value", "Status", "Source"])
+        self.body.addWidget(self.table, 1)
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        self.note.setObjectName("PageSubtitle")
+        self.body.addWidget(self.note)
+
+    def collect_now(self) -> None:
+        client = self.window.client
+        if client is None or not client.session.authenticated:
+            QMessageBox.information(self, "Not connected", "Connect in Telnet Manager first.")
+            return
+        outputs = dict(self.window.last_outputs or {})
+        privilege = client.session.privilege
+        extra = (
+            ("display optical-module-info", "display wan-info", "display pppoe-info")
+            if privilege != "privileged-shell"
+            else ("cat /proc/net/dev", "ifconfig")
+        )
+
+        def work() -> Any:
+            for command in extra:
+                try:
+                    result = client.execute(command, timeout=10.0)
+                except TelnetError:
+                    continue
+                if result.output.strip():
+                    outputs[command] = result.output
+            return collect(outputs)
+
+        def done(fields: list[Any]) -> None:
+            self.fields = fields
+            _fill_table(
+                self.table,
+                [[item.name, item.value or "-", item.status, item.source or "-"] for item in fields],
+            )
+            available = sum(1 for item in fields if item.status == "AVAILABLE")
+            self.note.setText(
+                f"{available} of {len(fields)} metrics were reported by the device. "
+                "Unsupported commands on this firmware are expected and are not errors."
+            )
+
+        self.window.run_task(
+            work, done, lambda message: QMessageBox.critical(self, "Diagnostics failed", message)
+        )
+
+    def export(self) -> None:
+        if not self.fields:
+            QMessageBox.information(self, "Nothing to export", "Collect diagnostics first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export diagnostic report", "ont-diagnostics.md")
+        if not path:
+            return
+        identity = self.window.identity
+        report = render_report(
+            "ONT Diagnostic Report",
+            {
+                "Device": identity.to_dict() if identity else {"state": "no identification performed"},
+                "Diagnostics": [item.to_dict() for item in self.fields],
+            },
+        )
+        try:
+            Path(path).write_text(report, encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.note.setText(f"report written to {path}")
+
+
+class RecoveryPage(Page):
+    """Guided, non-destructive access recovery."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Access Recovery",
+            "Guided diagnosis only. The workflow stops at identifying permissions and "
+            "directing you to ISP or vendor procedures.",
+        )
+        self.window = window
+        form = QFormLayout()
+        self.host = QLineEdit(str(window.settings.values["host"]))
+        self.web_port = QSpinBox()
+        self.web_port.setRange(1, 65535)
+        self.web_port.setValue(int(window.settings.values["web_port"]))
+        self.telnet_port = QSpinBox()
+        self.telnet_port.setRange(1, 65535)
+        self.telnet_port.setValue(int(window.settings.values["port"]))
+        form.addRow("ONT address", self.host)
+        form.addRow("Web UI port", self.web_port)
+        form.addRow("Telnet port", self.telnet_port)
+        self.body.addLayout(form)
+
+        self.run_button = QPushButton("Run recovery checks")
+        self.run_button.setObjectName("Primary")
+        self.run_button.clicked.connect(self.run_checks)
+        self.export_button = QPushButton("Export report")
+        self.export_button.clicked.connect(self.export)
+        row = QHBoxLayout()
+        row.addWidget(self.run_button)
+        row.addWidget(self.export_button)
+        row.addStretch(1)
+        self.body.addLayout(row)
+
+        self.table = _make_table(["#", "Step", "Status", "Evidence"])
+        self.body.addWidget(self.table, 1)
+        self.steps: list[Any] = []
+        self.detail = QTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setMaximumHeight(140)
+        self.body.addWidget(self.detail)
+
+    def run_checks(self) -> None:
+        host = self.host.text().strip()
+        web_port = self.web_port.value()
+        telnet_port = self.telnet_port.value()
+
+        def credential_probe() -> tuple[bool, str]:
+            client = self.window.client
+            if client is None or not client.session.authenticated:
+                return False, "no authenticated session available"
+            return True, f"authenticated, device reports {client.session.privilege}"
+
+        def work() -> Any:
+            return run_recovery(
+                host,
+                web_port=web_port,
+                telnet_port=telnet_port,
+                timeout=3.0,
+                credential_probe=credential_probe,
+            )
+
+        self.run_button.setEnabled(False)
+
+        def done(steps: list[Any]) -> None:
+            self.steps = steps
+            self.run_button.setEnabled(True)
+            _fill_table(
+                self.table,
+                [[str(step.number), step.title, step.status, step.evidence] for step in steps],
+            )
+            self.detail.setPlainText("\n\n".join(f"{step.number}. {step.title}\n{step.detail}" for step in steps))
+
+        def failed(message: str) -> None:
+            self.run_button.setEnabled(True)
+            QMessageBox.critical(self, "Recovery checks failed", message)
+
+        self.window.run_task(work, done, failed)
+
+    def export(self) -> None:
+        if not self.steps:
+            QMessageBox.information(self, "Nothing to export", "Run the recovery checks first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export recovery report", "ont-recovery.md")
+        if not path:
+            return
+        report = render_report(
+            "ONT Access Recovery Report",
+            {
+                "Target": {"address": self.host.text().strip(), "web_port": self.web_port.value(),
+                           "telnet_port": self.telnet_port.value()},
+                "Steps": [step.to_dict() for step in self.steps],
+            },
+        )
+        try:
+            Path(path).write_text(report, encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        self.detail.setPlainText(f"report written to {path}")
+
+
+class SettingsPage(Page):
+    """Non-secret preferences and environment information."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(
+            "Application Settings",
+            "Only non-secret preferences are stored. Credentials are never written to disk.",
+        )
+        self.window = window
+        values = window.settings.values
+        form = QFormLayout()
+        self.host = QLineEdit(str(values["host"]))
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(int(values["port"]))
+        self.username = QLineEdit(str(values["username"]))
+        self.timeout = QDoubleSpinBox()
+        self.timeout.setRange(1.0, 120.0)
+        self.timeout.setValue(float(values["timeout"]))
+        self.retries = QSpinBox()
+        self.retries.setRange(0, 5)
+        self.retries.setValue(int(values["retries"]))
+        self.auto_probe = QCheckBox("Probe management ports automatically in Access Recovery")
+        self.auto_probe.setChecked(bool(values["auto_probe"]))
+        form.addRow("Default host", self.host)
+        form.addRow("Default port", self.port)
+        form.addRow("Default username", self.username)
+        form.addRow("Default timeout (s)", self.timeout)
+        form.addRow("Default retries", self.retries)
+        form.addRow("", self.auto_probe)
+        self.body.addLayout(form)
+
+        save = QPushButton("Save preferences")
+        save.setObjectName("Primary")
+        save.clicked.connect(self.save)
+        self.body.addWidget(save, 0, Qt.AlignLeft)
+
+        info = QLabel(
+            f"Settings file: {window.settings.path}\n"
+            f"Log directory: {app_data_dir() / 'logs'}\n"
+            f"Backup root: {window.backups.root}"
+        )
+        info.setWordWrap(True)
+        info.setObjectName("PageSubtitle")
+        self.body.addWidget(info)
+        self.body.addStretch(1)
+
+    def save(self) -> None:
+        try:
+            host = self.host.text().strip()
+            config = TelnetConfig(host=host, port=self.port.value(), timeout=self.timeout.value())
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Invalid input", str(exc))
+            return
+        self.window.settings.values.update(
+            {
+                "host": config.host,
+                "port": config.port,
+                "username": self.username.text().strip()[:128],
+                "timeout": config.timeout,
+                "retries": self.retries.value(),
+                "auto_probe": self.auto_probe.isChecked(),
+            }
+        )
+        try:
+            self.window.settings.save()
+        except OSError as exc:
+            QMessageBox.critical(self, "Save failed", str(exc))
+            return
+        QMessageBox.information(self, "Saved", "Preferences saved. No credential was stored.")
+
+
+class AboutPage(Page):
+    """Application identity and safety constraints."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__("About", "")
+        self.window = window
+        text = QTextEdit()
+        text.setReadOnly(True)
+        text.setHtml(
+            f"""
+            <h2 style="color:{PALETTE['accent_cyan']}">{APP_NAME}</h2>
+            <p>Version {__version__} &middot; published by {APP_PUBLISHER}</p>
+            <p>Authorised inspection, diagnostics and backup toolkit for Huawei
+            optical network terminals (HG8145, HG8245, EG8145 and compatible models).</p>
+            <h3>Safety constraints</h3>
+            <ul>
+              <li>No credential bypass, digest replacement or privilege escalation.</li>
+              <li>Credentials are held in memory only and cleared after use.</li>
+              <li>Configuration credential attributes are withheld from every view and export.</li>
+              <li>Vendor-encrypted or compressed configuration containers are reported, not cracked.</li>
+              <li>Restore stages a verified copy; the device and existing files are never overwritten.</li>
+            </ul>
+            <h3>Reporting results honestly</h3>
+            <p>Test status vocabulary: PASSED, FAILED, NOT TESTED, PENDING. Unobserved device
+            fields are shown as NOT AVAILABLE rather than guessed.</p>
+            """
+        )
+        self.body.addWidget(text, 1)
+
+
+def _prompt_text(parent: QWidget, title: str, label: str) -> tuple[str, bool]:
+    """Small modal prompt returning (text, accepted)."""
+    from PySide6.QtWidgets import QInputDialog
+
+    return QInputDialog.getText(parent, title, label)
+
+
+# --------------------------------------------------------------------------- window
+class MainWindow(QMainWindow):
+    """Application shell: navigation, shared state and task orchestration."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} {__version__}")
+        self.resize(1280, 820)
+        self.setMinimumSize(1080, 700)
+
+        icon_path = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
+
+        self.settings = Settings()
+        self.backups = BackupManager()
+        self.client: TelnetClient | None = None
+        self.identity: Any = None
+        self.config_report: Any = None
+        self.last_outputs: dict[str, str] = {}
+        self._tasks: list[Task] = []
+
+        root = QWidget()
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(226)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+        brand = QLabel(APP_NAME)
+        brand.setObjectName("BrandTitle")
+        brand.setWordWrap(True)
+        brand_sub = QLabel(f"v{__version__} · authorized use")
+        brand_sub.setObjectName("BrandSubtitle")
+        sidebar_layout.addWidget(brand)
+        sidebar_layout.addWidget(brand_sub)
+
+        self.nav = QListWidget()
+        self.nav.setObjectName("Nav")
+        self.nav.addItems(list(NAV_ENTRIES))
+        self.nav.currentRowChanged.connect(self._on_nav)
+        sidebar_layout.addWidget(self.nav, 1)
+
+        self.connection_chip = QLabel("DISCONNECTED")
+        self.connection_chip.setObjectName("StatusChip")
+        self.connection_chip.setStyleSheet(chip_style("idle"))
+        self.connection_chip.setAlignment(Qt.AlignCenter)
+        chip_wrap = QVBoxLayout()
+        chip_wrap.setContentsMargins(12, 8, 12, 14)
+        chip_wrap.addWidget(self.connection_chip)
+        sidebar_layout.addLayout(chip_wrap)
+
+        layout.addWidget(sidebar)
+
+        self.stack = QStackedWidget()
+        self.dashboard = DashboardPage(self)
+        self.telnet_page = TelnetPage(self)
+        self.device_page = DevicePage(self)
+        self.config_page = ConfigPage(self)
+        self.hash_page = HashPage(self)
+        self.backup_page = BackupPage(self)
+        self.diagnostics_page = DiagnosticsPage(self)
+        self.recovery_page = RecoveryPage(self)
+        self.settings_page = SettingsPage(self)
+        self.about_page = AboutPage(self)
+        for page in (
+            self.dashboard,
+            self.telnet_page,
+            self.device_page,
+            self.config_page,
+            self.hash_page,
+            self.backup_page,
+            self.diagnostics_page,
+            self.recovery_page,
+            self.settings_page,
+            self.about_page,
+        ):
+            self.stack.addWidget(page)
+        layout.addWidget(self.stack, 1)
+
+        splitter_host = QSplitter(Qt.Horizontal)
+        splitter_host.addWidget(root)
+        self.setCentralWidget(root)
+
+        self.statusBar().showMessage(f"{APP_NAME} {__version__} — ready")
+        self.nav.setCurrentRow(0)
+
+    # ------------------------------------------------------------- navigation
+    def _on_nav(self, index: int) -> None:
+        if 0 <= index < self.stack.count():
+            self.stack.setCurrentIndex(index)
+            self.statusBar().showMessage(f"{NAV_ENTRIES[index]}  -  {APP_NAME} {__version__}")
+
+    # ------------------------------------------------------------- task glue
+    def run_task(
+        self,
+        function: Callable[[], Any],
+        on_success: Callable[[Any], None],
+        on_error: Callable[[str], None],
+    ) -> Task:
+        """Run `function` in a worker thread and route the outcome on the GUI thread."""
+        task = Task(function)
+        self._tasks.append(task)
+
+        def finish() -> None:
+            if task in self._tasks:
+                self._tasks.remove(task)
+
+        task.succeeded.connect(on_success)
+        task.succeeded.connect(lambda _result: finish())
+        task.failed.connect(on_error)
+        task.failed.connect(lambda _message: finish())
+        task.finished.connect(task.deleteLater)
+        task.start()
+        return task
+
+    # ------------------------------------------------------------ shared state
+    def attach_client(self, client: TelnetClient) -> None:
+        self.detach_client()
+        self.client = client
+        self._update_connection_chip()
+
+    def detach_client(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.close()
+            except TelnetError as exc:
+                _log.warning("close failed: %s", exc)
+            self.client = None
+        self._update_connection_chip()
+
+    def _update_connection_chip(self) -> None:
+        session = self.client.session if self.client else None
+        if session and session.connected and session.authenticated:
+            self.connection_chip.setText(f"CONNECTED · {session.host}")
+            self.connection_chip.setStyleSheet(chip_style("ok"))
+        elif session and session.connected:
+            self.connection_chip.setText(f"OPEN · {session.host}")
+            self.connection_chip.setStyleSheet(chip_style("warn"))
+        else:
+            self.connection_chip.setText("DISCONNECTED")
+            self.connection_chip.setStyleSheet(chip_style("idle"))
+
+    def refresh_views(self) -> None:
+        self._update_connection_chip()
+        self.dashboard.refresh()
+        self.device_page.refresh()
+        self.backup_page.refresh()
+
+    # ---------------------------------------------------------------- lifecycle
+    def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt override
+        for task in list(self._tasks):
+            task.wait(1500)
+        self.detach_client()
+        super().closeEvent(event)
+
+
+def create_application(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
+    """Create the Qt application and main window (import-safe, no I/O)."""
+    app = QApplication.instance() or QApplication(argv or [])
+    app.setStyleSheet(STYLESHEET)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
+    window = MainWindow()
+    return app, window
+
+
+__all__ = ["MainWindow", "create_application", "NAV_ENTRIES", "Task", "Settings"]
