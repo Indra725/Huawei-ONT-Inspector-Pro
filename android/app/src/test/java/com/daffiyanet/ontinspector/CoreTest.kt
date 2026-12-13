@@ -1,6 +1,7 @@
 package com.daffiyanet.ontinspector
 
 import com.daffiyanet.ontinspector.core.CommandGuard
+import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.TelnetCodec
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
@@ -49,6 +50,83 @@ class CoreTest {
         assertNull(CommandGuard.check("display version; reboot"))
         assertNull(CommandGuard.check("su"))
         assertNotNull(CommandGuard.check(""))
+    }
+
+    @Test
+    fun configReaderPlainXmlAndFiberHomeAndZte() {
+        val xml = "<Root><User UserName=\"telecomadmin\" Password=\"$2secret\"/></Root>"
+        val plain = ConfigReader.read(xml.toByteArray(), "huawei")
+        assertTrue("telecomadmin" in plain.text)
+        assertTrue("$2secret" in plain.text)
+
+        // FiberHome usrconfig: XOR 0x27 -> gzip -> tar(usrconfig_conf)
+        val uci = "option password 'pppoe-secret'\n".toByteArray()
+        val tar = ByteArray(1024)
+        "usrconfig_conf".toByteArray().copyInto(tar)
+        uci.size.toString(8).padStart(11, '0').toByteArray()
+            .copyInto(tar, 124)
+        uci.copyInto(tar, 512)
+        val gz = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(tar) }
+        }.toByteArray()
+        val xored = ByteArray(gz.size) { i ->
+            ((gz[i].toInt() and 0xFF) xor ((0x27 + i) and 0xFF)).toByte()
+        }
+        val fh = ConfigReader.read(xored, "fiberhome")
+        assertEquals("FiberHome", fh.brand)
+        assertTrue("pppoe-secret" in fh.text)
+
+        // ZTE/Nokia .cfg: 20-byte header + zlib XML
+        val deflater = java.util.zip.Deflater()
+        deflater.setInput(xml.toByteArray())
+        deflater.finish()
+        val buf = ByteArray(512)
+        val n = deflater.deflate(buf)
+        val cfg = ByteArray(20) + buf.copyOf(n)
+        val zte = ConfigReader.read(cfg, "zte")
+        assertTrue("telecomadmin" in zte.text)
+    }
+
+    @Test
+    fun configReaderPeAnalysis() {
+        val data = ByteArray(0x600)
+        data[0] = 'M'.code.toByte(); data[1] = 'Z'.code.toByte()
+        fun put32(off: Int, v: Long) {
+            for (i in 0..3) data[off + i] = ((v shr (8 * i)) and 0xFF).toByte()
+        }
+        fun put16(off: Int, v: Int) {
+            data[off] = (v and 0xFF).toByte()
+            data[off + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        val peOff = 0x80
+        put32(0x3C, peOff.toLong())
+        data[peOff] = 'P'.code.toByte(); data[peOff + 1] = 'E'.code.toByte()
+        val coff = peOff + 4
+        put16(coff, 0x8664); put16(coff + 2, 1)
+        put32(coff + 4, 1700000000)
+        put16(coff + 16, 240); put16(coff + 18, 0x2022)
+        val opt = coff + 20
+        put16(opt, 0x20B)
+        put32(opt + 16, 0x1000)
+        put32(opt + 24, 0); put32(opt + 28, 0x140000000L shr 32)
+        put16(opt + 68, 3)
+        put32(opt + 108, 16)
+        put32(opt + 112 + 8, 0x1100); put32(opt + 112 + 12, 40)
+        val sec = opt + 240
+        ".text".toByteArray().copyInto(data, sec)
+        put32(sec + 8, 0x400); put32(sec + 12, 0x1000)
+        put32(sec + 16, 0x400); put32(sec + 20, 0x200)
+        put32(0x300, 0x1140); put32(0x300 + 12, 0x1180); put32(0x300 + 16, 0x1140)
+        put32(0x340, 0x1190); put32(0x344, 0)
+        "KERNEL32.dll".toByteArray().copyInto(data, 0x380)
+        "CreateFileA".toByteArray().copyInto(data, 0x392)
+        "PyInstaller".toByteArray().copyInto(data, 0x3C0)
+        val doc = ConfigReader.read(data, "auto")
+        assertEquals("Windows PE", doc.brand)
+        assertTrue("KERNEL32.dll" in doc.text)
+        assertTrue("CreateFileA" in doc.text)
+        assertTrue("PyInstaller" in doc.text)
+        assertTrue(".text" in doc.text)
     }
 
     @Test

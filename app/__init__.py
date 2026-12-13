@@ -1,6 +1,6 @@
-"""Huawei ONT Inspector Pro.
+"""Universal ONT Inspector Pro.
 
-An authorized inspection, diagnostics and backup toolkit for Huawei ONT CPE
+An authorized inspection, diagnostics and backup toolkit for Huawei, ZTE and FiberHome ONT CPE
 devices reached over Telnet or the local Web UI.
 
 Security posture of this package:
@@ -12,8 +12,8 @@ Security posture of this package:
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
-APP_NAME = "Huawei ONT Inspector Pro"
+__version__ = "1.5.0"
+APP_NAME = "Universal ONT Inspector Pro"
 APP_SLUG = "HuaweiONTInspectorPro"
 APP_PUBLISHER = "DAFFIYANET"
 

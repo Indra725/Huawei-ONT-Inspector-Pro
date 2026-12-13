@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.NetProbe
 import com.daffiyanet.ontinspector.core.TelnetSession
+import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.XmlAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -153,9 +154,9 @@ fun InspectorApp() {
                         Logo()
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("Huawei ONT", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Universal ONT", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Text("Inspector Pro", color = Cyan, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            Text("v1.1.0  •  DaffiyaNet", color = InkDim, fontSize = 13.sp)
+                            Text("v1.5.0  •  DaffiyaNet", color = InkDim, fontSize = 13.sp)
                         }
                     }
                     Spacer(Modifier.height(18.dp))
@@ -201,7 +202,7 @@ fun InspectorApp() {
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(NAV[page], fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text("Huawei ONT Inspector Pro", color = InkDim, fontSize = 12.sp)
+                                Text("Universal ONT Inspector Pro", color = InkDim, fontSize = 12.sp)
                             }
                         }
                     },
@@ -213,7 +214,7 @@ fun InspectorApp() {
                     Modifier.fillMaxWidth().background(BgAlt).padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        "${NAV[page]}  -  Huawei ONT Inspector Pro 1.1.0",
+                        "${NAV[page]}  -  Universal ONT Inspector Pro 1.5.0",
                         color = InkDim, fontSize = 12.sp
                     )
                 }
@@ -521,38 +522,53 @@ fun DeviceInfoPage(host: String, connected: Boolean, session: TelnetSession, sum
 
 @Composable
 fun ConfigPage() {
-    var xml by remember { mutableStateOf("") }
+    var brand by remember { mutableStateOf("auto") }
+    var fileName by remember { mutableStateOf("") }
+    var fileBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pasted by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
-            xml = withContext(Dispatchers.IO) {
+            val bytes = withContext(Dispatchers.IO) {
                 try {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                } catch (e: Exception) { "" }
+                    context.contentResolver.openInputStream(uri)?.readBytes()
+                } catch (e: Exception) { null }
             }
+            fileBytes = bytes
+            fileName = uri.lastPathSegment ?: "file"
+            output = if (bytes == null) "File tidak terbaca"
+                     else "File dimuat: $fileName (${bytes.size} byte). Tekan BACA FILE."
         }
     }
-    PageTitle("Configuration Inspector", "hw_ctree.xml analysis. All values shown exactly as stored.")
-    PanelCard("XML configuration") {
+    PageTitle("Configuration Inspector",
+        "Huawei / ZTE / FiberHome: .xml, .cnfg/.cfg, .bin, .exe. " +
+            "Semua isi terbaca apa adanya, tanpa disembunyikan.")
+    PanelCard("Pilih merek router") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("auto" to "Otomatis", "huawei" to "Huawei",
+                   "zte" to "ZTE", "fiberhome" to "FiberHome").forEach { (value, label) ->
+                if (brand == value) PrimaryButton(label) { brand = value }
+                else GhostButton(label) { brand = value }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GhostButton("PILIH FILE XML") { picker.launch(arrayOf("*/*")) }
-            PrimaryButton("ANALISIS", xml.isNotEmpty()) {
-                val r = XmlAnalyzer.analyze(xml)
-                output = buildString {
-                    r.error?.let { appendLine(it) }
-                    appendLine("Elemen: ${r.elementCount}")
-                    appendLine("Atribut kredensial terbaca: ${r.credentialCount}")
-                    r.entries.forEach { e ->
-                        appendLine("<${e.tag}>")
-                        e.attributes.forEach { (k, v) -> appendLine("  $k = $v") }
+            GhostButton("PILIH FILE") { picker.launch(arrayOf("*/*")) }
+            PrimaryButton("BACA FILE", fileBytes != null || pasted.isNotEmpty()) {
+                val bytes = fileBytes ?: pasted.toByteArray(Charsets.UTF_8)
+                scope.launch {
+                    output = withContext(Dispatchers.Default) {
+                        ConfigReader.read(bytes, brand).render(fileName)
                     }
                 }
             }
         }
-        Field(xml, { xml = it }, "Isi XML",
-            Modifier.fillMaxWidth().heightIn(min = 130.dp, max = 240.dp), singleLine = false)
+        if (fileName.isNotEmpty()) {
+            Text("File: $fileName", color = InkDim, fontSize = 13.sp)
+        }
+        Field(pasted, { pasted = it }, "Atau tempel isi XML/teks di sini",
+            Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 220.dp), singleLine = false)
         OutputCard(output)
     }
 }
@@ -678,8 +694,8 @@ fun SettingsPage(host: String, onHost: (String) -> Unit) {
 
 @Composable
 fun AboutPage() {
-    PageTitle("About", "Huawei ONT Inspector Pro")
-    PanelCard("Huawei ONT Inspector Pro v1.1.0") {
+    PageTitle("About", "Universal ONT Inspector Pro")
+    PanelCard("Universal ONT Inspector Pro v1.5.0") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Logo(Modifier.size(64.dp))
             Spacer(Modifier.width(16.dp))
@@ -689,7 +705,7 @@ fun AboutPage() {
             }
         }
         Text(
-            "Inspect, diagnose, and back up Huawei ONTs through authorized " +
+            "Inspect, diagnose, and back up Huawei, ZTE, and FiberHome ONTs " +
                 "Telnet and Web UI access. Read-only by default. No credential " +
                 "bypass, no password extraction, no privilege escalation.\n\n" +
                 "Telnet mengirim kredensial dalam plaintext dan tidak " +

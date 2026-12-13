@@ -1,4 +1,4 @@
-"""PySide6 desktop interface for Huawei ONT Inspector Pro.
+"""PySide6 desktop interface for Universal ONT Inspector Pro.
 
 Threading model: every operation that can block on I/O (TCP connect, login,
 command execution, hashing a large file) runs inside a Task QThread. The GUI
@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_PUBLISHER, __version__
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
+from .config_reader import read_config
 from .config_analyzer import (
     CONFIG_PATH,
     TARGET_SECTION,
@@ -630,13 +631,13 @@ class DevicePage(Page):
 
 
 class ConfigPage(Page):
-    """Configuration inspector for hw_ctree.xml."""
+    """Universal configuration inspector (Huawei/ZTE/FiberHome, PE)."""
 
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(
             "Configuration Inspector",
-            "Inspect a configuration you are authorised to read. A backup is created "
-            "before analysis. All values are shown exactly as stored in the file.",
+            "Huawei / ZTE / FiberHome: .xml, .cnfg/.cfg, .bin, .exe. "
+            "All values are shown exactly as stored, nothing hidden.",
         )
         self.window = window
         self.payload: bytes | None = None
@@ -646,6 +647,13 @@ class ConfigPage(Page):
         self.path = QLineEdit(CONFIG_PATH)
         browse = QPushButton("Open local file")
         browse.clicked.connect(self.open_file)
+        self.brand = QComboBox()
+        self.brand.addItem("Otomatis", "auto")
+        self.brand.addItem("Huawei", "huawei")
+        self.brand.addItem("ZTE", "zte")
+        self.brand.addItem("FiberHome", "fiberhome")
+        path_row.addWidget(QLabel("Merek router"))
+        path_row.addWidget(self.brand)
         path_row.addWidget(QLabel("Configuration path"))
         path_row.addWidget(self.path, 1)
         path_row.addWidget(browse)
@@ -673,7 +681,7 @@ class ConfigPage(Page):
 
         self.notes = QPlainTextEdit()
         self.notes.setReadOnly(True)
-        self.notes.setMaximumBlockCount(2000)
+        self.notes.setMaximumBlockCount(200000)
         self.notes.setPlaceholderText("format detection, safety-gate notes and section analysis")
         self.body.addWidget(self.notes, 1)
 
@@ -687,10 +695,15 @@ class ConfigPage(Page):
 
     # ------------------------------------------------------------- behaviour
     def _append(self, text: str) -> None:
-        self.notes.appendPlainText(sanitize_console_text(text, 20000))
+        # Chunked so a full config/PE dump is shown without truncation.
+        for start in range(0, max(len(text), 1), 20000):
+            self.notes.appendPlainText(
+                sanitize_console_text(text[start:start + 20000], 20000))
 
     def open_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open configuration file")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open configuration file", "",
+            "Config / EXE (*.xml *.cnfg *.cfg *.bin *.exe *.dll *.html);;All files (*.*)")
         if not path:
             return
         self.path.setText(path)
@@ -772,8 +785,16 @@ class ConfigPage(Page):
             QMessageBox.information(self, "No payload", "Load or read a configuration first.")
             return
         payload = self.payload
+        document = read_config(payload, name=Path(self.path.text()).name,
+                               brand=self.brand.currentData() or "auto")
+        self._append(document.render(Path(self.path.text()).name))
+        xml_payload = (document.xml_text or "").encode("utf-8")
+        if not xml_payload:
+            self.state.setText(f"READ ({document.brand}: {document.format_label})")
+            self.state.setStyleSheet(chip_style("ok"))
+            return
         try:
-            report = analyze_config(payload, name=Path(self.path.text()).name or "hw_ctree.xml")
+            report = analyze_config(xml_payload, name=Path(self.path.text()).name or "hw_ctree.xml")
         except (ValidationError, ValueError) as exc:
             QMessageBox.critical(self, "Analysis failed", redact(str(exc)))
             return

@@ -147,7 +147,7 @@ class HashAnalyzer:
         target = Path(path)
         payload = {
             "schema_version": self.schema_version,
-            "tool": "Huawei ONT Inspector Pro",
+            "tool": "Universal ONT Inspector Pro",
             "purpose": "digest computation only; no device authentication data",
             "results": [
                 {

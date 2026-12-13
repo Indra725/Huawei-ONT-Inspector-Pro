@@ -1,4 +1,4 @@
-"""Tkinter edition of Huawei ONT Inspector Pro (Winlator-friendly).
+"""Tkinter edition of Universal ONT Inspector Pro (Winlator-friendly).
 
 PySide6/Qt6 fails to load under Winlator (``DLL load failed while importing
 QtCore``), so this module provides the same ten pages using only the Python
@@ -33,6 +33,7 @@ from typing import Any, Callable
 from . import APP_NAME, APP_PUBLISHER, APP_SLUG, __version__
 from .backup_manager import BackupError, BackupManager
 from .config_analyzer import analyze_config, describe_backup_requirement
+from .config_reader import read_config
 from .device_detector import identify_command_results, read_only_commands
 from .diagnostics import collect as collect_diagnostics
 from .diagnostics import render_report, run_recovery
@@ -690,11 +691,16 @@ class MainWindowTk(tk.Tk):
     # ------------------------------------------------------------- config
     def _page_config(self, parent: tk.Misc) -> Page:
         page = Page(parent, "Configuration Inspector",
-                    "All values are shown exactly as stored in the file.")
+                    "Huawei / ZTE / FiberHome: .xml, .cnfg/.cfg, .bin, .exe. "
+                    "All values shown exactly as stored, nothing hidden.")
         _label(page, describe_backup_requirement(), dim=True, size=9).pack(
             anchor="w", padx=12)
         buttons = tk.Frame(page, bg=PALETTE["bg"])
         buttons.pack(fill="x", padx=12, pady=6)
+        _label(buttons, "Merek router", dim=True).pack(side="left", padx=3)
+        self.var_brand = tk.StringVar(value="Otomatis")
+        ttk.Combobox(buttons, textvariable=self.var_brand, state="readonly", width=12,
+                     values=["Otomatis", "Huawei", "ZTE", "FiberHome"]).pack(side="left", padx=3)
         _button(buttons, "Open config file...", self._config_open, accent=True).pack(side="left", padx=3)
         _button(buttons, "Analyze", self._config_analyze).pack(side="left", padx=3)
         _button(buttons, "Back up loaded file", self._config_backup).pack(side="left", padx=3)
@@ -704,7 +710,7 @@ class MainWindowTk(tk.Tk):
     def _config_open(self) -> None:
         path = filedialog.askopenfilename(
             title="Open configuration file",
-            filetypes=[("XML / config", "*.xml *.cfg *.bin *.html"), ("All files", "*.*")],
+            filetypes=[("Config / EXE", "*.xml *.cnfg *.cfg *.bin *.exe *.dll *.html"), ("All files", "*.*")],
         )
         if not path:
             return
@@ -725,9 +731,16 @@ class MainWindowTk(tk.Tk):
             messagebox.showinfo(APP_NAME, "Open a configuration file first.")
             return
         payload, name = self.config_payload, self.config_name
+        brand = {"Otomatis": "auto", "Huawei": "huawei",
+                 "ZTE": "zte", "FiberHome": "fiberhome"}[self.var_brand.get()]
 
         def work() -> str:
-            return analyze_config(payload, name=name).to_markdown()
+            document = read_config(payload, name=name, brand=brand)
+            text = document.render(name)
+            if document.xml_text:
+                text += "\n\n" + analyze_config(
+                    document.xml_text.encode("utf-8"), name=name).to_markdown()
+            return text
 
         self.run_async(work, lambda text: _set_text(self.config_box, text, show_all=True),
                        lambda m: messagebox.showerror(APP_NAME, m))
