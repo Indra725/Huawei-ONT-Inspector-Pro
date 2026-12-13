@@ -1,6 +1,9 @@
 package com.daffiyanet.ontinspector
 
+import com.daffiyanet.ontinspector.core.AccountStore
 import com.daffiyanet.ontinspector.core.CommandCatalog
+import com.daffiyanet.ontinspector.core.fromHex
+import com.daffiyanet.ontinspector.core.toHex
 import com.daffiyanet.ontinspector.core.CommandGuard
 import com.daffiyanet.ontinspector.core.ConfigReader
 import com.daffiyanet.ontinspector.core.Hashing
@@ -158,5 +161,21 @@ class CoreTest {
         CommandCatalog.catalog.filter { it.template }.forEach {
             assertTrue(it.note.isNotEmpty())
         }
+    }
+
+    @Test
+    fun accountPasswordHashing() {
+        // PBKDF2-HMAC-SHA256 vector shared with the desktop edition.
+        val salt = ByteArray(16) { it.toByte() }
+        val hash = AccountStore.derive("sandibudi1", salt, 120_000).toHex()
+        assertEquals(
+            "11fdb9e650b374f9f17048186e5bd0e4e914408e64ee6478603a6439c31482b1",
+            hash
+        )
+        // Wrong password derives a different hash; hex round-trips.
+        val wrong = AccountStore.derive("sandi-lain", salt, 120_000).toHex()
+        assertTrue(hash != wrong)
+        assertEquals(hash, hash.fromHex().toHex())
+        assertEquals("admin", AccountStore.DEV_USERNAME)
     }
 }

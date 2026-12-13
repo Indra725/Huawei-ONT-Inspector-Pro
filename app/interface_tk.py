@@ -31,6 +31,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from . import APP_NAME, APP_PUBLISHER, APP_SLUG, __version__
+from .accounts import AccountError, AccountStore
 from .backup_manager import BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_analyzer import analyze_config, describe_backup_requirement
@@ -301,7 +302,11 @@ class MainWindowTk(tk.Tk):
         self._jobs: queue.Queue[tuple[Callable[[Any], None], Any]] = queue.Queue()
         self._busy = False
 
+        self.accounts = AccountStore()
+        self.current_user: str | None = None
+        self._login_frame: tk.Frame | None = None
         self._build_layout()
+        self._show_login()
         self._poll_jobs()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._log_dashboard("Application started (Tkinter edition).")
@@ -343,6 +348,19 @@ class MainWindowTk(tk.Tk):
             fg=PALETTE["text_dim"], font=("Segoe UI", 9, "bold"), pady=6,
         )
         self.status_chip.pack(side="bottom", fill="x", padx=12, pady=12)
+        self.logout_button = tk.Button(
+            sidebar, text="LOGOUT", command=self._logout,
+            bg=PALETTE["panel"], fg=PALETTE["accent_cyan"],
+            activebackground=PALETTE["panel_alt"],
+            activeforeground=PALETTE["text"],
+            relief="flat", pady=6, font=("Segoe UI", 9, "bold"), cursor="hand2",
+        )
+        self.logout_button.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+        self.user_label = tk.Label(
+            sidebar, text="", bg=PALETTE["bg_alt"], fg=PALETTE["text_dim"],
+            font=("Segoe UI", 9), anchor="w", wraplength=200, justify="left",
+        )
+        self.user_label.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
 
         content = tk.Frame(self, bg=PALETTE["bg"])
         content.pack(side="left", fill="both", expand=True)
@@ -425,6 +443,143 @@ class MainWindowTk(tk.Tk):
         except queue.Empty:
             pass
         self.after(80, self._poll_jobs)
+
+
+    # ---------------------------------------------------------- app login
+    def _show_login(self) -> None:
+        """Full-window login / register gate shown before the main menu."""
+        if self._login_frame is not None:
+            self._login_frame.destroy()
+        frame = tk.Frame(self, bg=PALETTE["bg"])
+        frame.place(relx=0, rely=0, relwidth=1, relheight=1)
+        frame.tkraise()
+        self._login_frame = frame
+        self._login_mode = "login"
+
+        card = tk.Frame(frame, bg=PALETTE["panel"], highlightthickness=1,
+                        highlightbackground=PALETTE["border"], padx=28, pady=24)
+        card.place(relx=0.5, rely=0.5, anchor="center", width=420)
+        tk.Label(card, text="Universal ONT", bg=PALETTE["panel"],
+                 fg=PALETTE["text"], font=("Segoe UI", 18, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(card, text="Inspector Pro", bg=PALETTE["panel"],
+                 fg=PALETTE["accent_cyan"], font=("Segoe UI", 18, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(card, text=f"v{__version__}  -  {APP_PUBLISHER}",
+                 bg=PALETTE["panel"], fg=PALETTE["text_dim"],
+                 font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=(2, 14))
+        self._login_title = tk.Label(
+            card, text="Login", bg=PALETTE["panel"], fg=PALETTE["text"],
+            font=("Segoe UI", 14, "bold"), anchor="w")
+        self._login_title.pack(fill="x")
+        tk.Label(card, text="Akun tersimpan lokal di perangkat ini.",
+                 bg=PALETTE["panel"], fg=PALETTE["text_dim"],
+                 font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=(0, 12))
+
+        def field(label: str, show: str = "") -> tk.Entry:
+            tk.Label(card, text=label, bg=PALETTE["panel"],
+                     fg=PALETTE["text_dim"], font=("Segoe UI", 9),
+                     anchor="w").pack(fill="x", pady=(6, 2))
+            entry = tk.Entry(
+                card, show=show, bg=PALETTE["panel_alt"],
+                fg=PALETTE["text"], insertbackground=PALETTE["text"],
+                relief="flat", font=("Segoe UI", 11))
+            entry.pack(fill="x", ipady=6)
+            entry.bind("<Return>", lambda _e: self._login_submit())
+            return entry
+
+        self._login_user = field("Username")
+        self._login_pass = field("Sandi", show="*")
+        self._login_confirm_label = tk.Label(
+            card, text="Ulangi sandi", bg=PALETTE["panel"],
+            fg=PALETTE["text_dim"], font=("Segoe UI", 9), anchor="w")
+        self._login_confirm = tk.Entry(
+            card, show="*", bg=PALETTE["panel_alt"], fg=PALETTE["text"],
+            insertbackground=PALETTE["text"], relief="flat",
+            font=("Segoe UI", 11))
+        self._login_confirm.bind("<Return>", lambda _e: self._login_submit())
+        self._login_error = tk.Label(
+            card, text="", bg=PALETTE["panel"], fg=PALETTE["error"],
+            font=("Segoe UI", 9), anchor="w", wraplength=360, justify="left")
+        self._login_error.pack(fill="x", pady=(10, 0))
+        self._login_submit_button = tk.Button(
+            card, text="LOGIN", command=self._login_submit,
+            bg=PALETTE["accent"], fg="#ffffff",
+            activebackground=PALETTE["accent"], activeforeground="#ffffff",
+            relief="flat", pady=8, font=("Segoe UI", 10, "bold"),
+            cursor="hand2")
+        self._login_submit_button.pack(fill="x", pady=(12, 6))
+        self._login_toggle = tk.Button(
+            card, text="Belum punya akun? DAFTAR",
+            command=self._login_toggle_mode,
+            bg=PALETTE["panel"], fg=PALETTE["accent_cyan"],
+            activebackground=PALETTE["panel_alt"],
+            activeforeground=PALETTE["text"],
+            relief="flat", pady=6, font=("Segoe UI", 9, "bold"),
+            cursor="hand2")
+        self._login_toggle.pack(fill="x")
+        self._login_user.focus_set()
+
+    def _login_toggle_mode(self) -> None:
+        self._login_mode = "register" if self._login_mode == "login" else "login"
+        registering = self._login_mode == "register"
+        self._login_title.configure(
+            text="Daftar Akun" if registering else "Login")
+        self._login_submit_button.configure(
+            text="DAFTAR" if registering else "LOGIN")
+        self._login_toggle.configure(
+            text=("Sudah punya akun? LOGIN" if registering
+                  else "Belum punya akun? DAFTAR"))
+        self._login_error.configure(text="")
+        self._login_pass.delete(0, "end")
+        self._login_confirm.delete(0, "end")
+        if registering:
+            self._login_confirm_label.pack(
+                fill="x", pady=(6, 2), before=self._login_error)
+            self._login_confirm.pack(fill="x", ipady=6, before=self._login_error)
+        else:
+            self._login_confirm_label.pack_forget()
+            self._login_confirm.pack_forget()
+
+    def _login_submit(self) -> None:
+        username = self._login_user.get()
+        password = self._login_pass.get()
+        confirm = self._login_confirm.get()
+        self._login_pass.delete(0, "end")
+        self._login_confirm.delete(0, "end")
+        if self._login_mode == "register" and password != confirm:
+            self._login_error.configure(
+                text="Sandi dan ulangi sandi tidak sama.")
+            return
+        try:
+            if self._login_mode == "register":
+                self.accounts.register(username, password)
+            user = self.accounts.authenticate(username, password)
+        except AccountError as exc:
+            self._login_error.configure(text=str(exc))
+            return
+        if user is None:
+            self._login_error.configure(text="Username atau sandi salah.")
+            return
+        self.current_user = user
+        self.user_label.configure(text=f"Masuk sebagai: {user}")
+        if self._login_frame is not None:
+            self._login_frame.destroy()
+            self._login_frame = None
+        self.show_page(0)
+        self._log_dashboard(f"Signed in as {user}.")
+
+    def _logout(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.client = None
+        self.current_user = None
+        self.user_label.configure(text="")
+        self._set_chip("DISCONNECTED", False)
+        self._show_login()
 
     def _on_close(self) -> None:
         if self.client is not None:

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, APP_PUBLISHER, __version__
+from .accounts import AccountError, AccountStore
 from .backup_manager import CONFIRM_TOKEN, BackupError, BackupManager
 from .command_catalog import BRANDS, CatalogCommand, commands_for, save_command
 from .config_reader import read_config
@@ -1522,6 +1524,112 @@ def _prompt_text(parent: QWidget, title: str, label: str) -> tuple[str, bool]:
 
 
 # --------------------------------------------------------------------------- window
+
+class LoginDialog(QDialog):
+    """Login / register gate shown before the main menu.
+
+    Accounts are local to this device (see app.accounts).  The password
+    field is masked and cleared on every attempt.
+    """
+
+    def __init__(self, accounts: AccountStore, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.accounts = accounts
+        self.current_user: str | None = None
+        self._mode = "login"
+        self.setWindowTitle(f"{APP_NAME} {__version__} - Login")
+        self.setMinimumWidth(420)
+
+        layout = QVBoxLayout(self)
+        brand = QLabel("Universal ONT Inspector Pro")
+        brand.setObjectName("BrandTitle")
+        brand.setWordWrap(True)
+        layout.addWidget(brand)
+        sub = QLabel(f"v{__version__} \u00b7 {APP_PUBLISHER}")
+        sub.setObjectName("BrandSubtitle")
+        layout.addWidget(sub)
+        self.title_label = QLabel("Login")
+        layout.addWidget(self.title_label)
+        hint = QLabel("Akun tersimpan lokal di perangkat ini.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        form = QFormLayout()
+        self.username_edit = QLineEdit()
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        self.confirm_edit = QLineEdit()
+        self.confirm_edit.setEchoMode(QLineEdit.Password)
+        form.addRow("Username", self.username_edit)
+        form.addRow("Sandi", self.password_edit)
+        self.confirm_label = QLabel("Ulangi sandi")
+        form.addRow(self.confirm_label, self.confirm_edit)
+        layout.addLayout(form)
+        self.confirm_label.hide()
+        self.confirm_edit.hide()
+
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet(f"color: {PALETTE['error']};")
+        layout.addWidget(self.error_label)
+
+        self.submit_button = QPushButton("LOGIN")
+        self.submit_button.clicked.connect(self._submit)
+        layout.addWidget(self.submit_button)
+        self.toggle_button = QPushButton("Belum punya akun? DAFTAR")
+        self.toggle_button.clicked.connect(self._toggle_mode)
+        layout.addWidget(self.toggle_button)
+        self.password_edit.returnPressed.connect(self._submit)
+        self.confirm_edit.returnPressed.connect(self._submit)
+        self.username_edit.setFocus()
+
+    def _toggle_mode(self) -> None:
+        self._mode = "register" if self._mode == "login" else "login"
+        registering = self._mode == "register"
+        self.title_label.setText("Daftar Akun" if registering else "Login")
+        self.submit_button.setText("DAFTAR" if registering else "LOGIN")
+        self.toggle_button.setText(
+            "Sudah punya akun? LOGIN" if registering
+            else "Belum punya akun? DAFTAR"
+        )
+        self.confirm_label.setVisible(registering)
+        self.confirm_edit.setVisible(registering)
+        self.error_label.setText("")
+        self.password_edit.clear()
+        self.confirm_edit.clear()
+
+    def _submit(self) -> None:
+        username = self.username_edit.text()
+        password = self.password_edit.text()
+        confirm = self.confirm_edit.text()
+        self.password_edit.clear()
+        self.confirm_edit.clear()
+        if self._mode == "register" and password != confirm:
+            self.error_label.setText("Sandi dan ulangi sandi tidak sama.")
+            return
+        try:
+            if self._mode == "register":
+                self.accounts.register(username, password)
+            user = self.accounts.authenticate(username, password)
+        except AccountError as exc:
+            self.error_label.setText(str(exc))
+            return
+        if user is None:
+            self.error_label.setText("Username atau sandi salah.")
+            return
+        self.current_user = user
+        self.accept()
+
+
+def prompt_login(window: "MainWindow") -> bool:
+    """Show the login gate; True when signed in (window user is set)."""
+    dialog = LoginDialog(window.accounts, window)
+    if dialog.exec() != QDialog.Accepted or dialog.current_user is None:
+        return False
+    window.set_current_user(dialog.current_user)
+    return True
+
+
 class MainWindow(QMainWindow):
     """Application shell: navigation, shared state and task orchestration."""
 
@@ -1536,6 +1644,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self.settings = Settings()
+        self.accounts = AccountStore()
+        self.current_user: str | None = None
         self.backups = BackupManager()
         self.client: TelnetClient | None = None
         self.identity: Any = None
@@ -1574,6 +1684,12 @@ class MainWindow(QMainWindow):
         self.connection_chip.setAlignment(Qt.AlignCenter)
         chip_wrap = QVBoxLayout()
         chip_wrap.setContentsMargins(12, 8, 12, 14)
+        self.user_label = QLabel("")
+        self.user_label.setWordWrap(True)
+        chip_wrap.addWidget(self.user_label)
+        self.logout_button = QPushButton("LOGOUT")
+        self.logout_button.clicked.connect(self._logout)
+        chip_wrap.addWidget(self.logout_button)
         chip_wrap.addWidget(self.connection_chip)
         sidebar_layout.addLayout(chip_wrap)
 
@@ -1611,6 +1727,21 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage(f"{APP_NAME} {__version__} — ready")
         self.nav.setCurrentRow(0)
+
+    # ------------------------------------------------------------- app login
+    def set_current_user(self, user: str | None) -> None:
+        self.current_user = user
+        self.user_label.setText(f"Masuk sebagai: {user}" if user else "")
+
+    def _logout(self) -> None:
+        self.detach_client()
+        self.set_current_user(None)
+        self.hide()
+        if prompt_login(self):
+            self.nav.setCurrentRow(0)
+            self.show()
+        else:
+            self.close()
 
     # ------------------------------------------------------------- navigation
     def _on_nav(self, index: int) -> None:
@@ -1692,4 +1823,5 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     return app, window
 
 
-__all__ = ["MainWindow", "create_application", "NAV_ENTRIES", "Task", "Settings"]
+__all__ = ["MainWindow", "create_application", "NAV_ENTRIES", "Task",
+           "Settings", "LoginDialog", "prompt_login"]

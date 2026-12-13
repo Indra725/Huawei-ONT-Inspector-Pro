@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daffiyanet.ontinspector.core.AccountStore
 import com.daffiyanet.ontinspector.core.Hashing
 import com.daffiyanet.ontinspector.core.NetProbe
 import com.daffiyanet.ontinspector.core.TelnetSession
@@ -137,6 +138,13 @@ fun Logo(modifier: Modifier = Modifier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InspectorApp() {
+    val context = LocalContext.current
+    val accounts = remember { AccountStore(context) }
+    var currentUser by remember { mutableStateOf<String?>(null) }
+    if (currentUser == null) {
+        LoginScreen(accounts) { currentUser = it }
+        return
+    }
     var page by remember { mutableStateOf(0) }
     var host by remember { mutableStateOf("192.168.100.1") }
     var connected by remember { mutableStateOf(false) }
@@ -181,6 +189,17 @@ fun InspectorApp() {
                     }
                     Spacer(Modifier.height(14.dp))
                     StatusChip(connected)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "Masuk sebagai: ${currentUser ?: ""}",
+                        color = InkDim, fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GhostButton("LOGOUT") {
+                        scope.launch { drawer.close() }
+                        currentUser = null
+                        page = 0
+                    }
                 }
             }
         }
@@ -243,6 +262,89 @@ fun InspectorApp() {
                     8 -> SettingsPage(host, { host = it })
                     else -> AboutPage()
                 }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun LoginScreen(accounts: AccountStore, onSignedIn: (String) -> Unit) {
+    var mode by remember { mutableStateOf("login") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var info by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        Modifier.fillMaxSize().background(Bg).padding(20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Spacer(Modifier.height(28.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Logo(Modifier.size(56.dp))
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("Universal ONT", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Inspector Pro", color = Cyan, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("v1.5.0  \u2022  DaffiyaNet", color = InkDim, fontSize = 13.sp)
+            }
+        }
+        PageTitle(
+            if (mode == "login") "Login" else "Daftar Akun",
+            "Akun tersimpan lokal di perangkat ini."
+        )
+        PanelCard(if (mode == "login") "Masuk" else "Buat akun baru") {
+            Field(username, { username = it }, "Username")
+            Field(password, { password = it }, "Sandi", password = true)
+            if (mode == "register") {
+                Field(confirm, { confirm = it }, "Ulangi sandi", password = true)
+            }
+            if (error.isNotEmpty()) {
+                Text(error, color = Color(0xFFF87171), fontSize = 14.sp)
+            }
+            if (info.isNotEmpty()) {
+                Text(info, color = OkGreen, fontSize = 14.sp)
+            }
+            PrimaryButton(if (mode == "login") "LOGIN" else "DAFTAR") {
+                error = ""; info = ""
+                if (mode == "register" && password != confirm) {
+                    error = "Sandi dan ulangi sandi tidak sama."
+                } else {
+                    val user = username
+                    val pass = password
+                    password = ""; confirm = ""
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            if (mode == "login") {
+                                accounts.authenticate(user, pass)?.let { null to it }
+                                    ?: ("Username atau sandi salah." to null)
+                            } else {
+                                val err = accounts.register(user, pass)
+                                if (err == null) {
+                                    null to accounts.authenticate(user, pass)
+                                } else {
+                                    err to null
+                                }
+                            }
+                        }
+                        val (err, signedIn) = result
+                        if (signedIn != null) {
+                            onSignedIn(signedIn)
+                        } else {
+                            error = err ?: "Gagal. Coba lagi."
+                        }
+                    }
+                }
+            }
+            GhostButton(
+                if (mode == "login") "Belum punya akun? DAFTAR" else "Sudah punya akun? LOGIN"
+            ) {
+                mode = if (mode == "login") "register" else "login"
+                error = ""; info = ""; password = ""; confirm = ""
             }
         }
     }

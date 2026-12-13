@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_gui_smoke()
 
     try:
-        from .interface import create_application
+        from .interface import create_application, prompt_login
     except Exception as exc:  # noqa: BLE001 - Qt DLL/plugin unavailable (e.g. Winlator)
         _emit(f"Qt interface unavailable ({exc}); falling back to Tkinter.")
         try:
@@ -192,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_tk()
 
     app, window = create_application(sys.argv)
+    if not prompt_login(window):
+        return 0
     window.show()
     return app.exec()
 
